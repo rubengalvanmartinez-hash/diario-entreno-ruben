@@ -18,10 +18,10 @@ export const CHANGELOG: EntradaChangelog[] = [
       'NUEVO: el "Historial de entrenos" es ahora un MAPA DE CALOR DE INTENSIDAD: cada día se pinta en 4 niveles (Suave, Moderado, Intenso, Muy intenso) según lo exigente que fue la jornada, en vez de verde = entrené',
       'Filtros Mes / 3 meses / 6 meses / 1 año (navegables hacia atrás). En las vistas largas, tocar un mes lo amplía; en la vista Mes, tocar un día muestra su intensidad desglosada y el botón "Ver informe del entreno"',
       'Cómo se calcula (0-100): carga de la mejor serie de cada ejercicio frente a TU mejor reciente (1RM estimado), cercanía al fallo (estimada con kg y reps; las etiquetas Fallo/RIR y la ayuda de Fede solo suman) y volumen frente a un día normal tuyo (las sesiones cortas puntúan menos). Cada ejercicio se compara consigo mismo: un día de pierna no gana a uno de brazos por mover más kilos',
-      'El color de un día solo depende de ese día y de los anteriores: no cambia al cambiar de rango ni al añadir entrenos nuevos. Descargas y días de técnica salen Suaves; repetir tus marcas, Intenso; superarlas, Muy intenso',
-      'Dominadas: más asistencia = menos intensidad. Errores de tecleo (p. ej. 600 en vez de 60) no cuentan ni estropean los días siguientes; un cambio de máquina se reengancha solo',
+      'El color de un día solo depende de ese día y de los anteriores: no cambia al cambiar de rango ni al añadir entrenos nuevos. Umbrales fijos: Suave < 30, Moderado < 60 (por debajo de tus marcas, p. ej. dejando 2 reps en reserva, o sesión corta), Intenso < 75 (a la altura de tus marcas), Muy intenso ≥ 75 (superándolas o al fallo). Descargas y días de técnica salen Suaves',
+      'Dominadas: más asistencia = menos intensidad. Errores de tecleo (p. ej. 600 en vez de 60) no cuentan ni estropean los días siguientes; un cambio de máquina se reengancha solo. En Fitness Park, los ejercicios SIN equivalencia se comparan solo con sus sesiones de Fitness Park (sin récords ni descargas falsos)',
       'Debajo del mapa, reparto de días por nivel y media del periodo; colores en una sola escala naranja validada para el fondo oscuro',
-      '27 tests nuevos de intensidad en test-logic.mts (causalidad, invariancia a escala, descargas, etiquetas, pierna vs brazos, asistidas, erratas, sesiones duplicadas…)',
+      '31 tests nuevos de intensidad en test-logic.mts (causalidad, invariancia a escala, descargas, etiquetas, pierna vs brazos, asistidas, erratas, sesiones duplicadas…)',
     ],
   },
   {

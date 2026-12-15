@@ -26,13 +26,21 @@
  *    la referencia (si TODAS las series lo son, es un cambio de máquina/régimen
  *    y la referencia se reinicia). Las series muy por DEBAJO no son erratas:
  *    un día de técnica al 30 % es un día suave.
+ *  - Otro gimnasio SIN factor de equivalencia para un ejercicio → referencia
+ *    propia de ese gimnasio (comparar sus kg con los de Entrena-T daría récords
+ *    y descargas falsos durante semanas).
+ *
+ * Niveles (umbrales fijos): Suave < 30 ≤ Moderado < 60 ≤ Intenso < 75 ≤ Muy
+ * intenso. Calibrados con simulaciones (doble progresión, ruido de forma,
+ * RIR 0-2, descargas): un día a la altura de tus marcas ≈ 65-70, un día con
+ * 2 reps en reserva o un 5-10 % por debajo ≈ 40-58, récords ≥ 75.
  *
  * Modelo diseñado con un agente externo y validado con fixtures; umbrales
  * calibrados solo con datos sintéticos. Cambiar constantes recolorea TODO el
  * histórico: subir MODELO_INTENSIDAD_VERSION si se tocan.
  */
-import type { Sesion } from '../types/models'
-import { serieConDatos } from '../types/models'
+import type { GimnasioId, Sesion } from '../types/models'
+import { GIMNASIO_REFERENCIA, serieConDatos } from '../types/models'
 import { nombreCanonico, normalizarNombre } from './normalizar'
 
 export const MODELO_INTENSIDAD_VERSION = 1
@@ -44,12 +52,12 @@ export type NivelIntensidad = 1 | 2 | 3 | 4
 export const NIVELES_INTENSIDAD: Record<NivelIntensidad, { nombre: string; descripcion: string; min: number }> = {
   1: { nombre: 'Suave',       descripcion: 'descarga, técnica o sesión mínima',     min: 0 },
   2: { nombre: 'Moderado',    descripcion: 'por debajo de tus marcas o sesión corta', min: 30 },
-  3: { nombre: 'Intenso',     descripcion: 'día completo a tu nivel habitual',       min: 50 },
+  3: { nombre: 'Intenso',     descripcion: 'a la altura de tus marcas',              min: 60 },
   4: { nombre: 'Muy intenso', descripcion: 'superando tus marcas o al fallo',        min: 75 },
 }
 
 export function nivelDeScore(score: number): NivelIntensidad {
-  return score >= 75 ? 4 : score >= 50 ? 3 : score >= 30 ? 2 : 1
+  return score >= 75 ? 4 : score >= 60 ? 3 : score >= 30 ? 2 : 1
 }
 
 // ── Resultado ────────────────────────────────────────────────────────────────
@@ -90,7 +98,7 @@ const K = {
   LIFT_MAX: 0.15,    // lo máximo que las etiquetas suben P
   NEUTRO: 0.65,
   W_C: 0.4, W_P: 0.6,
-  S_PRIOR: 18,       // series de un día normal mientras no haya historial
+  S_PRIOR: 15,       // series de un día normal mientras no haya historial
   N_VOL_DIA: 6, N_VOL_GLOBAL: 8,
   K_ASIST: 2,        // peso corporal estimado ≈ 2 × la ayuda máxima usada
 }
@@ -153,7 +161,15 @@ interface Unidad {
 
 export interface OpcionesIntensidad {
   esAsistencia?: (nombre: string) => boolean
+  /**
+   * true si existe factor de equivalencia para ese ejercicio en ese gimnasio
+   * (entonces el historial ya viene en kg de referencia y se compara con
+   * Entrena-T). Por defecto false: cada gimnasio sin factor usa su referencia.
+   */
+  tieneEquivalencia?: (nombre: string, gimnasio: GimnasioId) => boolean
 }
+
+const esDiaNormal = (dia: Sesion['dia']): dia is 1 | 2 | 3 => dia === 1 || dia === 2 || dia === 3
 
 // ── Cálculo ──────────────────────────────────────────────────────────────────
 
@@ -166,6 +182,7 @@ export function calcularIntensidadDias(
   opciones: OpcionesIntensidad = {},
 ): Map<string, IntensidadDia> {
   const esAsistencia = opciones.esAsistencia ?? esAsistenciaPorNombre
+  const tieneEquivalencia = opciones.tieneEquivalencia ?? (() => false)
 
   // Deduplicar por id (el pull de Supabase puede traer la misma sesión dos veces)
   const porFecha = new Map<string, Sesion[]>()
@@ -195,7 +212,9 @@ export function calcularIntensidadDias(
       if (!nombre) continue
       const series = ej.series.filter(serieConDatos)
       if (series.length === 0) continue
-      ejs.push({ clave: nombreCanonico(nombre), nombre, series, ayudaFede: !!ej.ayudaFede })
+      const otroGimnasio = ses.gimnasio && ses.gimnasio !== GIMNASIO_REFERENCIA && !tieneEquivalencia(nombre, ses.gimnasio)
+      const clave = otroGimnasio ? `${nombreCanonico(nombre)}@${ses.gimnasio}` : nombreCanonico(nombre)
+      ejs.push({ clave, nombre, series, ayudaFede: !!ej.ayudaFede })
     }
     const S = ejs.reduce((a, e) => a + e.series.length, 0)
     if (S === 0) {
@@ -304,9 +323,10 @@ export function calcularIntensidadDias(
     const P = Math.min(media(eLab), pFb + K.LIFT_MAX)
     const Q = K.W_C * C + K.W_P * P
     const refGlobal = volGlobal.length > 0 ? mediana(volGlobal) : K.S_PRIOR
-    const normales = sesDia.filter((s) => typeof s.dia === 'number')
+    // Solo días 1-3 (un 'dia' corrupto de Supabase, p. ej. NaN, no rompe nada)
+    const normales = sesDia.filter((s) => esDiaNormal(s.dia))
     const refVol = normales.length > 0
-      ? Math.max(...normales.map((s) => (volDia[String(s.dia)]?.length ? mediana(volDia[String(s.dia)]) : refGlobal)))
+      ? Math.max(...normales.map((s) => (volDia[String(s.dia)].length ? mediana(volDia[String(s.dia)]) : refGlobal)))
       : refGlobal
     const ratioVol = S / refVol
     const F = Math.sqrt(clamp(ratioVol, 0, 1))

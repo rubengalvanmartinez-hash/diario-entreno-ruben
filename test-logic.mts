@@ -203,6 +203,9 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const recordConEt = dia([...base, tipo(F, 1, { dReps: 1, et: conEt })])
   console.log(`   [intensidad] igual ${normal.score} · −10 % ${flojo.score} · +1 rep ${mejora.score} · +1 rep con 2 fallos ${recordConEt.score} · descarga ${descarga.score} · técnica 30 % ${tecnica.score}`)
   check('intensidad: repetir tus marcas → Intenso', normal.nivel === 3)
+  const rir2 = dia([...base, tipo(F, 1, { dReps: -2 })])
+  console.log(`   [intensidad] 2 reps en reserva en todo: ${rir2.score}`)
+  check('intensidad: dejar 2 reps en reserva en todo → Moderado', rir2.nivel === 2)
   check('intensidad: un 10 % por debajo de tus marcas → Moderado', flojo.nivel === 2)
   check('intensidad: +1 rep en todo (récords) → Muy intenso', mejora.nivel === 4)
   check('intensidad: récords con series al fallo → Muy intenso y ≥ sin etiquetas', recordConEt.nivel === 4 && recordConEt.score >= mejora.score)
@@ -293,12 +296,24 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const sesET = tipo(F, 1)
   const sesFP: Sesion = { ...sesET, id: 'fp1', gimnasio: 'fitnesspark', ejercicios: sesET.ejercicios.map((e) => ({ ...e, series: e.series.map((s) => ({ ...s, pesoKg: Number(s.pesoKg) / 1.25 })) })) }
   const eqv = Object.fromEntries(RUT[1].map(([n]) => [nombreCanonico(n), 1.25]))
-  check('intensidad: sesión en Fitness Park con equivalencia = misma intensidad', Math.abs(dia(historialAReferencia([...base, sesFP], eqv)).score - normal.score) <= 1)
+  const conFactor = calcularIntensidadDias(historialAReferencia([...base, sesFP], eqv), { tieneEquivalencia: () => true }).get(F)!
+  check('intensidad: sesión en Fitness Park con equivalencia = misma intensidad', Math.abs(conFactor.score - normal.score) <= 1)
+  // Fitness Park SIN factor y máquinas un 20 % "más pesadas": ni récord falso ni descargas falsas después
+  const fpSinFactor: Sesion = { ...sesET, id: 'fp2', gimnasio: 'fitnesspark', ejercicios: sesET.ejercicios.map((e) => ({ ...e, series: e.series.map((s) => ({ ...s, pesoKg: Number(s.pesoKg) * 1.2 })) })) }
+  const hFP = [...base, fpSinFactor, tipo(sig, 1), tipo(masDias(sig, 7), 1)]
+  const mFP = calc(hFP)
+  console.log(`   [intensidad] FP sin factor ×1,2: ${mFP.get(F)!.score} → ET después: ${mFP.get(sig)!.score}, ${mFP.get(masDias(sig, 7))!.score}`)
+  check('intensidad: otro gimnasio sin factor no da récord falso', mFP.get(F)!.nivel !== 4)
+  check('intensidad: …ni hunde las sesiones siguientes en Entrena-T', mFP.get(sig)!.score === normal.score && mFP.get(masDias(sig, 7))!.score === normal.score)
+  // 'dia' corrupto desde Supabase (Number('x') = NaN) no rompe el cálculo
+  let sinExcepcion = true
+  try { calc([...base, { ...tipo(F, 1), dia: NaN as unknown as 1 }]) } catch { sinExcepcion = false }
+  check('intensidad: un dia corrupto (NaN) no lanza excepción', sinExcepcion)
 
   // Sin datos: sesión sin series válidas → nivel null; día sin entreno no aparece
   check('intensidad: sesión sin series con datos → nivel null', dia([...base, sesI(F, 1, [ejI('Remo', [['', ''], ['', '']])])]).nivel === null)
   check('intensidad: día sin entreno no aparece en el mapa', !calc(base).has(F))
-  check('intensidad: umbrales fijos 30/50/75', nivelDeScore(29) === 1 && nivelDeScore(30) === 2 && nivelDeScore(50) === 3 && nivelDeScore(75) === 4)
+  check('intensidad: umbrales fijos 30/60/75', nivelDeScore(29) === 1 && nivelDeScore(30) === 2 && nivelDeScore(59) === 2 && nivelDeScore(60) === 3 && nivelDeScore(74) === 3 && nivelDeScore(75) === 4)
 }
 
 console.log(fallos === 0 ? '\nTODOS LOS TESTS PASAN' : `\n${fallos} TESTS FALLAN`)

@@ -13,6 +13,7 @@ import {
   type IntensidadDia,
   type NivelIntensidad,
 } from '../utils/intensidad'
+import { tieneEquivalencia } from '../utils/equivalencias'
 
 // ── Utilidades de fecha (todo en fecha local, formato ISO YYYY-MM-DD) ─────────
 
@@ -101,6 +102,7 @@ export default function HistorialPage() {
   const historialRef = useHistorialRef()
   // Historial "crudo" (kg reales de cada gimnasio) para mostrar las series
   const historialCrudo = useFitLogStore(useShallow((s) => s.historialSesiones))
+  const equivalencias = useFitLogStore(useShallow((s) => s.equivalencias))
 
   const [rango, setRango] = useState<Rango>('1m')
   // Desplazamiento hacia atrás en bloques del tamaño del rango (0 = el actual)
@@ -113,7 +115,13 @@ export default function HistorialPage() {
 
   // Intensidad de cada día: una pasada causal sobre TODO el historial (no
   // depende del rango visible, así un día no cambia de color al cambiar de vista)
-  const intensidad = useMemo(() => calcularIntensidadDias(historialRef), [historialRef])
+  // (sin factor de equivalencia, cada gimnasio se compara solo consigo mismo)
+  const intensidad = useMemo(
+    () => calcularIntensidadDias(historialRef, {
+      tieneEquivalencia: (nombre, gimnasio) => tieneEquivalencia(equivalencias, nombre, gimnasio),
+    }),
+    [historialRef, equivalencias],
+  )
 
   // Sesiones agrupadas por fecha
   const porFecha = useMemo(() => {
