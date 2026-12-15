@@ -7,6 +7,7 @@ import { factorEquivalencia, tieneEquivalencia, aReferencia, aGimnasio, factorDe
 import type { Sesion } from './src/types/models'
 import { calcularVolumenSemanal, lunesDe } from './src/utils/volumenSemanal'
 import { analizarProgresion, evaluarDeload } from './src/utils/progresion'
+import { calcularIntensidadDias } from './src/utils/intensidad'
 
 let fallos = 0
 function check(desc: string, cond: boolean) {
@@ -151,6 +152,109 @@ const deload2 = evaluarDeload(analizarProgresion(histProg2, '2026-08-23'), '2026
 check('deload SÍ con 3 afectados recientes', deload2.sugerir === true && deload2.afectados.length === 3)
 const deload3 = evaluarDeload(analizarProgresion(histProg2, '2026-10-01'), '2026-10-01')
 check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === false)
+
+// ── Intensidad del día (heatmap del historial) ───────────────────────────────
+{
+  type SerieSpec = [reps: number, kg: number, etiqueta?: 'fallo' | 'rir0' | 'rir1']
+  let seq = 0
+  const ejI = (nombre: string, series: SerieSpec[], extra: Record<string, unknown> = {}) => ({
+    ejercicioId: `i-${nombre}`, nombreSnapshot: nombre, notaSesion: '', completado: true,
+    series: series.map(([reps, pesoKg, etiqueta], i) => ({ numero: i + 1, reps, pesoKg, ...(etiqueta ? { etiqueta } : {}) })),
+    ...extra,
+  })
+  const sesI = (fecha: string, dia: Sesion['dia'], ejercicios: ReturnType<typeof ejI>[], extra: Partial<Sesion> = {}): Sesion =>
+    ({ id: `int${++seq}`, fecha, dia, ejercicios, sincronizado: true, ...extra }) as Sesion
+  const masDias = (iso: string, n: number) => {
+    const [y, m, d] = iso.split('-').map(Number)
+    const dt = new Date(y, m - 1, d + n)
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+  }
+  // Rutina: [nombre, kg base, reps]. Dominadas = ASISTIDAS (más kg = más fácil)
+  const RUT: Record<1 | 2 | 3, [string, number, number][]> = {
+    1: [['Jalón al pecho', 60, 10], ['Peso muerto', 90, 8], ['Remo', 55, 10], ['Bíceps', 25, 10], ['Polea Bíceps', 20, 12]],
+    2: [['Press de pecho', 70, 8], ['Press militar', 40, 8], ['Tríceps francés', 25, 10], ['Cruces en polea', 15, 12], ['Hip Thrust', 100, 10]],
+    3: [['Dominadas', 30, 8], ['Pecho inclinado', 22, 10], ['Bíceps martillo', 14, 10], ['Tríceps con soga', 25, 12], ['Vuelos laterales', 8, 12]],
+  }
+  type Opts = { f?: number; series?: number; et?: (i: number, s: number) => SerieSpec[2]; reps?: number }
+  const tipo = (fecha: string, dia: 1 | 2 | 3, semana: number, o: Opts = {}) => sesI(fecha, dia, RUT[dia].map(([nombre, kg, reps], i) => {
+    const asist = nombre === 'Dominadas'
+    const base = asist ? kg * (1 - 0.01 * semana) : kg * (1 + 0.01 * semana)
+    const hoy = asist ? base / (o.f ?? 1) : base * (o.f ?? 1)
+    const n = o.series ?? 3
+    return ejI(nombre, Array.from({ length: n }, (_, s): SerieSpec => [
+      Math.max(1, (o.reps ?? reps) - (s === n - 1 ? 1 : 0)), Math.round(hoy * 2) / 2, o.et?.(i, s),
+    ]))
+  }))
+  // 8 semanas L-X-V sin etiquetas, progresión lenta (+1 %/semana)
+  const LUNES0 = '2026-03-02'
+  const base: Sesion[] = []
+  for (let w = 0; w < 8; w++) ([1, 2, 3] as const).forEach((d, k) => base.push(tipo(masDias(LUNES0, 7 * w + 2 * k), d, w)))
+  const F = masDias(LUNES0, 7 * 8) // lunes de la semana 9
+  const nivel = (h: Sesion[], fecha = F) => calcularIntensidadDias(h).get(fecha)
+  const normal = nivel([...base, tipo(F, 1, 8)])!
+  const descarga = nivel([...base, tipo(F, 1, 8, { f: 0.6, series: 2 })])!
+  const recordConEt = nivel([...base, tipo(F, 1, 8, { f: 1.05, series: 4, et: (i, s) => (s >= 2 ? 'fallo' : s === 1 ? 'rir1' : undefined) })])!
+  const recordSinEt = nivel([...base, tipo(F, 1, 8, { f: 1.05, series: 4 })])!
+  console.log(`   [intensidad] normal ${normal.score}/${normal.nivel} · descarga ${descarga.score}/${descarga.nivel} · récord+etiquetas ${recordConEt.score}/${recordConEt.nivel} · récord sin etiquetas ${recordSinEt.score}/${recordSinEt.nivel}`)
+  check('intensidad: sesión típica → Moderado o Intenso', normal.nivel === 2 || normal.nivel === 3)
+  check('intensidad: descarga (−40 % kg, 2 series) → Suave', descarga.nivel === 1)
+  check('intensidad: día de récords con series al fallo → Muy intenso', recordConEt.nivel === 4)
+  check('intensidad: mismo récord sin etiquetas → al menos Intenso', (recordSinEt.nivel ?? 0) >= 3)
+  check('intensidad: las etiquetas solo suman (con ≥ sin)', recordConEt.score >= recordSinEt.score)
+  check('intensidad: el orden descarga < normal < récord se respeta', descarga.score < normal.score && normal.score < recordSinEt.score)
+
+  // Causalidad: añadir una sesión POSTERIOR no cambia el color de días anteriores
+  const hA = [...base, tipo(F, 1, 8)]
+  const hB = [...hA, tipo(masDias(F, 2), 2, 8, { f: 1.3, series: 5 })]
+  const mA = calcularIntensidadDias(hA), mB = calcularIntensidadDias(hB)
+  check('intensidad: causal (una sesión futura no cambia el pasado)', [...mA].every(([k, v]) => mB.get(k)?.score === v.score))
+
+  // Pierna vs brazos con el MISMO esfuerzo relativo → mismo nivel
+  const hist2: Sesion[] = []
+  for (let w = 0; w < 6; w++) {
+    hist2.push(sesI(masDias(LUNES0, 7 * w), 1, [ejI('Prensa', [[10, 200], [10, 200], [9, 200]]), ejI('Sentadilla hack', [[8, 120], [8, 120], [7, 120]]), ejI('Curl femoral', [[12, 50], [12, 50], [11, 50]])]))
+    hist2.push(sesI(masDias(LUNES0, 7 * w + 2), 2, [ejI('Bíceps martillo', [[10, 14], [10, 14], [9, 14]]), ejI('Tríceps con soga', [[12, 25], [12, 25], [11, 25]]), ejI('Polea Bíceps', [[12, 20], [12, 20], [11, 20]])]))
+  }
+  const pierna = nivel([...hist2, sesI(F, 1, [ejI('Prensa', [[10, 210], [10, 210], [9, 210]]), ejI('Sentadilla hack', [[8, 126], [8, 126], [7, 126]]), ejI('Curl femoral', [[12, 52.5], [12, 52.5], [11, 52.5]])])])!
+  const brazo = nivel([...hist2, sesI(F, 2, [ejI('Bíceps martillo', [[10, 14.7], [10, 14.7], [9, 14.7]]), ejI('Tríceps con soga', [[12, 26.25], [12, 26.25], [11, 26.25]]), ejI('Polea Bíceps', [[12, 21], [12, 21], [11, 21]])])])!
+  console.log(`   [intensidad] pierna ${pierna.score}/${pierna.nivel} · brazos ${brazo.score}/${brazo.nivel}`)
+  check('intensidad: pierna y brazos con igual esfuerzo relativo → mismo nivel', pierna.nivel === brazo.nivel && Math.abs(pierna.score - brazo.score) <= 5)
+
+  // Sesión 'extra' de un solo ejercicio (aunque sea duro) → no sale intensa
+  const extra = nivel([...base, sesI(F, 'extra', [ejI('Bíceps', [[10, 27], [10, 27], [9, 27, 'fallo']])])])!
+  console.log(`   [intensidad] extra 1 ejercicio ${extra.score}/${extra.nivel}`)
+  check('intensidad: extra de 1 ejercicio → Suave o Moderado', extra.nivel === 1 || extra.nivel === 2)
+
+  // Primer día de la historia → neutro, no extremo
+  const primero = nivel([tipo(LUNES0, 1, 0)], LUNES0)!
+  console.log(`   [intensidad] primer día ${primero.score}/${primero.nivel}`)
+  check('intensidad: primer día sin referencias → Moderado o Intenso', primero.nivel === 2 || primero.nivel === 3)
+
+  // Dos sesiones el mismo día: se agregan, el día no baja por la extra corta
+  const doble = nivel([...base, tipo(F, 1, 8), sesI(F, 'extra', [ejI('Abdominales', [[15, 0], [15, 0], [12, 0]])])])!
+  check('intensidad: dos sesiones el mismo día se cuentan', doble.sesiones === 2)
+  check('intensidad: añadir una extra corta no baja el día', doble.score >= normal.score - 2)
+
+  // Asistidas: MÁS asistencia = MENOS intensidad
+  const histDom: Sesion[] = []
+  for (let w = 0; w < 6; w++) histDom.push(sesI(masDias(LUNES0, 7 * w), 3, [ejI('Dominadas', [[8, 30], [8, 30], [7, 30]])]))
+  const domFacil = nivel([...histDom, sesI(F, 3, [ejI('Dominadas', [[8, 45], [8, 45], [7, 45]])])])!
+  const domDura = nivel([...histDom, sesI(F, 3, [ejI('Dominadas', [[8, 24], [8, 24], [7, 24]])])])!
+  console.log(`   [intensidad] dominadas +asistencia ${domFacil.score} · −asistencia ${domDura.score}`)
+  check('intensidad: dominadas con más asistencia puntúan menos que con menos', domFacil.score < domDura.score)
+
+  // Fitness Park: con la equivalencia aplicada, mismo resultado que en Entrena-T
+  const sesET = tipo(F, 1, 8)
+  const sesFP: Sesion = { ...sesET, id: 'fp1', gimnasio: 'fitnesspark', ejercicios: sesET.ejercicios.map((e) => ({ ...e, series: e.series.map((s) => ({ ...s, pesoKg: Number(s.pesoKg) / 1.25 })) })) }
+  const eqv = Object.fromEntries(RUT[1].map(([n]) => [nombreCanonico(n), 1.25]))
+  const fp = nivel(historialAReferencia([...base, sesFP], eqv))!
+  check('intensidad: sesión en Fitness Park con equivalencia = misma intensidad', Math.abs(fp.score - normal.score) <= 1)
+
+  // Sesión registrada sin ninguna serie con datos → sin nivel (no "Suave")
+  const vacia = nivel([...base, sesI(F, 1, [ejI('Remo', [])])])!
+  check('intensidad: sesión sin datos → nivel null', vacia.nivel === null)
+  check('intensidad: día sin entreno no aparece en el mapa', !calcularIntensidadDias(base).has(F))
+}
 
 console.log(fallos === 0 ? '\nTODOS LOS TESTS PASAN' : `\n${fallos} TESTS FALLAN`)
 process.exit(fallos === 0 ? 0 : 1)
