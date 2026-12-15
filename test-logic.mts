@@ -7,7 +7,7 @@ import { factorEquivalencia, tieneEquivalencia, aReferencia, aGimnasio, factorDe
 import type { Sesion } from './src/types/models'
 import { calcularVolumenSemanal, lunesDe } from './src/utils/volumenSemanal'
 import { analizarProgresion, evaluarDeload } from './src/utils/progresion'
-import { calcularIntensidadDias, nivelDeScore } from './src/utils/intensidad'
+import { calcularIntensidadDias, nivelDeScore, crearPesoCorporal, MODELO_INTENSIDAD_VERSION } from './src/utils/intensidad'
 
 let fallos = 0
 function check(desc: string, cond: boolean) {
@@ -177,13 +177,13 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
     2: [['Press de pecho', 70, 8], ['Press militar', 40, 8], ['Tríceps francés', 25, 10], ['Cruces en polea', 15, 12], ['Hip Thrust', 100, 10]],
     3: [['Dominadas', 30, 8], ['Pecho inclinado', 22, 10], ['Bíceps martillo', 14, 10], ['Tríceps con soga', 25, 12], ['Vuelos laterales', 8, 12]],
   }
-  type Opts = { f?: number; series?: number; et?: (i: number, s: number) => SerieSpec[2]; dReps?: number }
-  // Sesión de un día: 3 series (reps, reps, reps−1) al mismo kg; f = factor de carga (asistidas: ayuda / f)
+  type Opts = { f?: number; series?: number; et?: (i: number, s: number) => SerieSpec[2]; dReps?: number; caida?: number }
+  // Sesión de un día: 3 series (reps, reps, reps−caida) al mismo kg; f = factor de carga (asistidas: ayuda / f)
   const tipo = (fecha: string, dia: 1 | 2 | 3, o: Opts = {}) => sesI(fecha, dia, RUT[dia].map(([nombre, kg, reps], i) => {
     const hoy = nombre === 'Dominadas' ? kg / (o.f ?? 1) : kg * (o.f ?? 1)
     const n = o.series ?? 3
     return ejI(nombre, Array.from({ length: n }, (_, s): SerieSpec => [
-      Math.max(1, reps + (o.dReps ?? 0) - (s === n - 1 ? 1 : 0)), Math.round(hoy * 2) / 2, o.et?.(i, s),
+      Math.max(1, reps + (o.dReps ?? 0) - (s === n - 1 ? (o.caida ?? 1) : 0)), Math.round(hoy * 2) / 2, o.et?.(i, s),
     ]))
   }))
   // Historial PLANO: 6 semanas L-X-V repitiendo las mismas marcas, sin etiquetas
@@ -208,7 +208,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   check('intensidad: dejar 2 reps en reserva en todo → Moderado', rir2.nivel === 2)
   check('intensidad: un 10 % por debajo de tus marcas → Moderado', flojo.nivel === 2)
   check('intensidad: +1 rep en todo (récords) → Muy intenso', mejora.nivel === 4)
-  check('intensidad: récords con series al fallo → Muy intenso y ≥ sin etiquetas', recordConEt.nivel === 4 && recordConEt.score >= mejora.score)
+  check('intensidad: récords con series al fallo → Muy intenso y MÁS que sin etiquetas', recordConEt.nivel === 4 && recordConEt.score > mejora.score)
   check('intensidad: descarga (−40 % kg, 2 series) → Suave', descarga.nivel === 1)
   check('intensidad: día de técnica al 30 % → Suave (no "errata" neutra)', tecnica.nivel === 1)
   const trasTecnica = dia([...base, tipo(F, 1, { f: 0.3 }), tipo(masDias(F, 7), 1)], masDias(F, 7))
@@ -230,7 +230,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const sinEtiquetas = conEtiquetas.map((s) => ({ ...s, ejercicios: s.ejercicios.map((e) => ({ ...e, ayudaFede: false, series: e.series.map(({ etiqueta: _e, ...x }) => x) })) }))
   const mCon = calc(conEtiquetas), mSin = calc(sinEtiquetas)
   const deltas = [...mCon].map(([f, v]) => v.score - mSin.get(f)!.score)
-  check(`intensidad: etiquetas suman entre 0 y 10 puntos (máx ${Math.max(...deltas)})`, deltas.every((d) => d >= 0 && d <= 10))
+  check(`intensidad: etiquetas suman entre 0 y 10 puntos y alguna suma (máx ${Math.max(...deltas)})`, deltas.every((d) => d >= 0 && d <= 10) && Math.max(...deltas) > 0)
 
   // Descarga −40 % en una rejilla de reps/series → siempre Suave
   let descargasOk = true
@@ -286,11 +286,30 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const d3 = (f: string, ay: number) => sesI(f, 3, [ejI('Dominadas', [[8, ay], [8, 30], [7, 30]]), ...tipo(f, 3).ejercicios.slice(1)])
   const vie = masDias(F, 4), vie2 = masDias(F, 11)
   check('intensidad: errata en asistidas (300 kg) no contamina', dia([...base, d3(vie, 300), d3(vie2, 30)], vie2).score === dia([...base, d3(vie, 30), d3(vie2, 30)], vie2).score)
-  // Cambio de máquina (×2 kg en todas las series): neutro y se reengancha
-  const maq = (f: string) => sesI(f, 1, [ejI('Peso muerto', [[8, 180], [8, 180], [7, 180]]), ...tipo(f, 1).ejercicios.filter((e) => e.nombreSnapshot !== 'Peso muerto')])
-  const r1 = dia([...base, maq(F)]), r2 = dia([...base, maq(F), maq(sig)], sig)
-  console.log(`   [intensidad] cambio de máquina ×2: ${r1.score} → ${r2.score}`)
-  check('intensidad: cambio de máquina ×2 → no se lee como récord y luego vuelve a Intenso', r1.nivel === 3 && r2.nivel === 3)
+  // Cambio de máquina (×2 kg): neutro mientras no se confirma; si se repite en la
+  // sesión siguiente es la nueva referencia y el ejercicio VUELVE A MEDIRSE
+  // (+5 % sube el día, −10 % lo baja), también con series de aproximación o una sola serie top
+  const sinPM = (f: string) => tipo(f, 1).ejercicios.filter((e) => e.nombreSnapshot !== 'Peso muerto')
+  const variantesMaq: [string, (kg: number) => SerieSpec[]][] = [
+    ['series rectas', (kg) => [[8, kg], [8, kg], [7, kg]]],
+    ['con aproximación', (kg) => [[10, 100], [8, kg], [7, kg]]],
+    ['aproximaciones + 1 serie top', (kg) => [[10, 100], [6, 140], [8, kg]]],
+  ]
+  for (const [nombreVar, series] of variantesMaq) {
+    const maq = (f: string, kg = 180) => sesI(f, 1, [ejI('Peso muerto', series(kg)), ...sinPM(f)])
+    const fs = [0, 7, 14, 21].map((d) => masDias(F, d))
+    const hMaq = [...base, ...fs.map((f) => maq(f))]
+    const tras = masDias(F, 28)
+    const igual = dia([...hMaq, maq(tras)], tras).score
+    const mas5 = dia([...hMaq, maq(tras, 189)], tras).score
+    const menos10 = dia([...hMaq, maq(tras, 162)], tras).score
+    const primero = dia(hMaq, F)
+    console.log(`   [intensidad] cambio de máquina ×2 (${nombreVar}): 1er día ${primero.score} · luego igual ${igual} · +5 % ${mas5} · −10 % ${menos10}`)
+    check(`intensidad: cambio de máquina (${nombreVar}) → 1er día no es récord y luego +5 % sube, −10 % baja`, primero.nivel !== 4 && mas5 > igual && menos10 < igual)
+  }
+  // …pero una errata que no se repite no cambia la referencia (600 → 60)
+  const typoUnaVez = calc([...base, conTypo, tipo(sig, 1), tipo(masDias(sig, 7), 1)])
+  check('intensidad: una errata aislada no pasa a ser la referencia', typoUnaVez.get(masDias(sig, 7))!.score === normal.score)
 
   // Fitness Park: con la equivalencia aplicada, mismo resultado que en Entrena-T
   const sesET = tipo(F, 1)
@@ -309,6 +328,115 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   let sinExcepcion = true
   try { calc([...base, { ...tipo(F, 1), dia: NaN as unknown as 1 }]) } catch { sinExcepcion = false }
   check('intensidad: un dia corrupto (NaN) no lanza excepción', sinExcepcion)
+
+  // ── Hallazgos de la auditoría ──────────────────────────────────────────────
+  // Dominadas: la ayuda baja 2,5 kg cada 2 semanas de 30 a 0 → repetir = Intenso,
+  // bajar = Muy intenso, 0 kg (sin ayuda) = récord, y nunca "¿error al teclear?"
+  {
+    const ay = [30, 30, 27.5, 27.5, 25, 25, 22.5, 22.5, 20, 20, 17.5, 17.5, 15, 15, 12.5, 12.5, 10, 10, 7.5, 7.5, 5, 5, 2.5, 2.5, 0, 0]
+    const domin = (f: string, a: number) => sesI(f, 3, [ejI('Dominadas', [[8, a], [8, a], [7, a]]), ...tipo(f, 3).ejercicios.slice(1)])
+    const hA = ay.map((a, i) => domin(masDias(LUNES0, 7 * i), a))
+    for (const bw of [null, 78]) {
+      const mA = calcularIntensidadDias(hA, { pesoCorporal: () => bw })
+      const sc = hA.map((s) => mA.get(s.fecha)!)
+      console.log(`   [intensidad] dominadas 30→0 kg (peso ${bw ?? 'estimado'}): ${ay.map((a, i) => `${a}${i > 0 && ay[i - 1] === a ? '=' : ''}→${sc[i].score}`).join(' ')}`)
+      const repiten = sc.filter((_, i) => i > 2 && ay[i - 1] === ay[i])
+      const bajan = sc.filter((_, i) => i > 2 && ay[i - 1] > ay[i])
+      // (un récord en 1 de 5 ejercicios queda en el umbral de Muy intenso: se exige que destaque, no el nivel)
+      check(`intensidad: dominadas (peso ${bw ?? 'estimado'}) — repetir la ayuda → Intenso; bajarla (también a 0 kg) destaca ≥ 4 puntos`,
+        repiten.every((v) => v.nivel === 3) && bajan.every((v) => v.score >= Math.max(...repiten.map((r) => r.score)) + 4))
+      check(`intensidad: dominadas (peso ${bw ?? 'estimado'}) — ninguna semana marcada como errata`, sc.every((v) => !v.notas.some((t) => t.includes('muy por encima'))))
+    }
+    // Historial solo con 5 kg de ayuda: con el peso registrado, pasar a 0 kg es un récord
+    const solo5 = Array.from({ length: 6 }, (_, w) => domin(masDias(LUNES0, 7 * w), 5))
+    const hito = masDias(LUNES0, 42)
+    const pc = { pesoCorporal: () => 78 }
+    const a0 = calcularIntensidadDias([...solo5, domin(hito, 0)], pc).get(hito)!
+    const a5 = calcularIntensidadDias([...solo5, domin(hito, 5)], pc).get(hito)!
+    console.log(`   [intensidad] 5 kg → 0 kg con peso registrado: ${a0.score} (repetir 5 kg: ${a5.score})`)
+    check('intensidad: primera dominada sin ayuda (con peso registrado) → Muy intenso', a0.nivel === 4 && a0.score > a5.score)
+  }
+  // Peso corporal: último registro ≤ fecha (orden del store: más reciente primero), nunca uno posterior
+  {
+    const pc = crearPesoCorporal([
+      { fecha: '2026-05-01', pesoKg: 76 }, { fecha: '2026-04-01', pesoKg: NaN }, { fecha: '2026-03-01', pesoKg: 80 }, { fecha: '2026-02-01', pesoKg: 0 },
+    ])
+    check('intensidad: peso corporal = último registro ≤ fecha (ignora 0/NaN, nunca uno posterior)',
+      pc('2026-02-15') === null && pc('2026-03-01') === 80 && pc('2026-04-15') === 80 && pc('2026-05-02') === 76)
+    // Invariante a escala también con peso corporal (lb ↔ kg)
+    const largoD = [...base, sesI(F, 3, [ejI('Dominadas', [[8, 25], [8, 25], [7, 25]]), ...tipo(F, 3).ejercicios.slice(1)])]
+    const m1 = calcularIntensidadDias(largoD, { pesoCorporal: () => 78 })
+    check('intensidad: invariante a escala con peso corporal registrado', [2.2046, 0.5].every((k) => {
+      const m = calcularIntensidadDias(escalarKg(largoD, k), { pesoCorporal: () => 78 * k })
+      return [...m1].every(([f, v]) => m.get(f)?.score === v.score)
+    }))
+  }
+  // Rampa / pirámide (40×12, 50×10, 60×8) repetida: a la altura de tus marcas = Intenso,
+  // igual que las series rectas; las de aproximación no cuentan para la cercanía al fallo
+  {
+    const rutR: [string, number][] = [['Jalón al pecho', 60], ['Peso muerto', 90], ['Remo', 55], ['Bíceps', 25], ['Polea Bíceps', 20]]
+    // bajada: 4ª serie al 70 % de la carga y 12 reps (sin etiqueta o al fallo)
+    const sesR = (f: string, modo: 'rampa' | 'recta', k = 1, bajada?: 'sin' | 'fallo') => sesI(f, 1, rutR.map(([n, kg]) => ejI(n,
+      ([...(modo === 'rampa' ? [[12, kg * 0.67 * k], [10, kg * 0.83 * k], [8, kg * k]] : [[8, kg * k], [8, kg * k], [7, kg * k]]),
+        ...(bajada ? [[12, kg * 0.7 * k, bajada === 'fallo' ? 'fallo' : undefined]] : [])] as [number, number, SerieSpec[2]?][])
+        .map(([r, x, e]) => [r, Math.round(x * 2) / 2, e] as SerieSpec))))
+    const hR = (modo: 'rampa' | 'recta') => Array.from({ length: 7 }, (_, w) => sesR(masDias(LUNES0, 7 * w), modo))
+    const fR = masDias(LUNES0, 49)
+    const rampa = dia([...hR('rampa'), sesR(fR, 'rampa')], fR), recta = dia([...hR('recta'), sesR(fR, 'recta')], fR)
+    const rampaDescarga = dia([...hR('rampa'), sesR(fR, 'rampa', 0.6)], fR)
+    const bajadaSin = dia([...hR('rampa'), sesR(fR, 'rampa', 1, 'sin')], fR)
+    const bajadaFallo = dia([...hR('rampa'), sesR(fR, 'rampa', 1, 'fallo')], fR)
+    console.log(`   [intensidad] rampa ${rampa.score} · rectas ${recta.score} · rampa al 60 % ${rampaDescarga.score} · + bajada al 70 % ${bajadaSin.score} · + bajada al fallo ${bajadaFallo.score}`)
+    check('intensidad: rampa a la altura de tus marcas → Intenso (igual que series rectas)', rampa.nivel === 3 && Math.abs(rampa.score - recta.score) <= 2)
+    check('intensidad: rampa al 60 % → Suave', rampaDescarga.nivel === 1)
+    check('intensidad: una bajada ligera sin etiqueta no rebaja el día; al fallo, lo sube', bajadaSin.score >= rampa.score && bajadaFallo.score > bajadaSin.score)
+  }
+  // Cercanía al fallo aislada: misma serie top, pero las demás muy lejos del fallo → baja
+  const lejos = dia([...base, tipo(F, 1, { caida: 4 })])
+  const otrasLejos = dia([...base, sesI(F, 1, tipo(F, 1).ejercicios.map((e) => ({ ...e, series: e.series.map((x, j) => (j === 0 ? x : { ...x, reps: Number(x.reps) - 4 })) })))])
+  console.log(`   [intensidad] misma serie top, resto 4 reps más lejos del fallo: ${otrasLejos.score} (normal ${normal.score})`)
+  check('intensidad: misma carga top pero series lejos del fallo → baja (la cercanía cuenta)', otrasLejos.score < normal.score - 5 && lejos.score < normal.score)
+  // Fatiga: la caída natural de 1 rep en la última serie (8/8/7) no penaliza frente a 8/8/8
+  check('intensidad: 8/8/7 (fatiga normal) puntúa igual que 8/8/8', dia([...base, tipo(F, 1, { caida: 0 })]).score === normal.score)
+  // Ayuda de Fede en la última serie → sube (es una serie al límite)
+  const conFede = dia([...base, sesI(F, 1, tipo(F, 1, { dReps: -2 }).ejercicios.map((e, i) => ({ ...e, ayudaFede: i < 3 })))])
+  check('intensidad: ayuda de Fede en la última serie sube el día', conFede.score > rir2.score)
+  // Referencia robusta: una sesión un 40 % por encima (sin llegar a "errata") no hunde las siguientes
+  const pico = sesI(F, 1, tipo(F, 1).ejercicios.map((e, i) => (i === 0 ? { ...e, series: e.series.map((x) => ({ ...x, pesoKg: Number(x.pesoKg) * 1.4 })) } : e)))
+  check('intensidad: un pico aislado del 40 % no hunde las sesiones siguientes', dia([...base, pico, tipo(sig, 1)], sig).score === dia([...base, tipo(F, 1), tipo(sig, 1)], sig).score)
+  // Pocas sesiones previas: un récord en la 2ª sesión de la historia cuenta menos que con historial
+  const temprano = calc([tipo(LUNES0, 1), tipo(masDias(LUNES0, 7), 1, { f: 1.1 })]).get(masDias(LUNES0, 7))!
+  const conHist = dia([...base, tipo(F, 1, { f: 1.1 })])
+  console.log(`   [intensidad] +10 % en la 2ª sesión de la historia ${temprano.score} · con historial ${conHist.score}`)
+  check('intensidad: con < 3 sesiones previas se encoge hacia neutro', temprano.score < conHist.score - 5)
+  // Ventana de 120 días: tras 5 meses parado no se compara con marcas antiguas; a los 3 meses sí
+  {
+    const ultimo = base[base.length - 1].fecha
+    const vuelta = (dias: number) => { const f = masDias(ultimo, dias); return dia([...base, tipo(f, 1, { f: 0.8 })], f) }
+    const v150 = vuelta(150), v90 = vuelta(90)
+    console.log(`   [intensidad] vuelta al 80 %: a los 90 días ${v90.score} (${v90.componentes[0].texto}) · a los 150 días ${v150.score} (${v150.componentes[0].texto})`)
+    check('intensidad: ventana de 120 días (a los 150 sin referencia; a los 90 compara y baja)',
+      v150.componentes[0].texto === 'sin referencias previas' && v90.componentes[0].texto !== 'sin referencias previas' && v90.score < v150.score)
+  }
+  // Etiquetas con tope: marcar "fallo" en TODO un día un 10 % por debajo sube, pero ≤ 10 puntos
+  // (las etiquetas no pueden contradecir del todo a los kg y reps registrados)
+  const flojoFallo = dia([...base, tipo(F, 1, { f: 0.9, et: () => 'fallo' })])
+  console.log(`   [intensidad] −10 % todo "fallo": ${flojoFallo.score} (sin etiquetas ${flojo.score})`)
+  check('intensidad: etiquetar "fallo" en un día flojo sube, pero como mucho 10 puntos', flojoFallo.score > flojo.score && flojoFallo.score - flojo.score <= 10)
+  // Volumen de referencia = mediana: una sesión muy larga no hace "corta" a la siguiente normal
+  const trasLarga = dia([...base, tipo(F, 1, { series: 5 }), tipo(sig, 1)], sig)
+  check('intensidad: una sesión larga aislada no rebaja el volumen de las siguientes', trasLarga.score === normal.score)
+  // Más de 50 "reps" = segundos (plancha): no evaluable
+  check('intensidad: más de 50 "reps" (segundos) → serie no evaluable', dia([...base, sesI(F, 1, [...tipo(F, 1).ejercicios, ejI('Plancha', [[60, 0], [45, 0]])])]).notas.some((t) => t.includes('sin kg o reps válidos')))
+
+  // GOLDEN: valores exactos del modelo v${MODELO_INTENSIDAD_VERSION}. Si cambian, el mapa de TODO el
+  // historial cambia de color: si es intencionado, actualizar aquí y subir MODELO_INTENSIDAD_VERSION.
+  const golden = (v: { score: number; componentes: { valor: number }[] }) => [v.score, ...v.componentes.map((c) => c.valor)].join('/')
+  const goldenV2 = { normal: '69/70/68/100', rir2: '57/56/57/100', flojo: '39/42/38/100', mejora: '93/100/89/100', descarga: '0/0/0/67', extra: '42/100/89/20' }
+  const actual = { normal: golden(normal), rir2: golden(rir2), flojo: golden(flojo), mejora: golden(mejora), descarga: golden(descarga), extra: golden(extra) }
+  const distintos = Object.entries(goldenV2).filter(([k, v]) => actual[k as keyof typeof actual] !== v)
+  if (distintos.length > 0) console.log(`   [intensidad] golden cambiados (score/carga/cercanía/volumen): ${distintos.map(([k, v]) => `${k} ${v} → ${actual[k as keyof typeof actual]}`).join(' · ')}`)
+  check(`intensidad: golden del modelo v${MODELO_INTENSIDAD_VERSION} (score y componentes exactos)`, MODELO_INTENSIDAD_VERSION === 2 && distintos.length === 0)
 
   // Sin datos: sesión sin series válidas → nivel null; día sin entreno no aparece
   check('intensidad: sesión sin series con datos → nivel null', dia([...base, sesI(F, 1, [ejI('Remo', [['', ''], ['', '']])])]).nivel === null)

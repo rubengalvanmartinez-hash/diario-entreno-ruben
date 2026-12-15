@@ -7,10 +7,12 @@
  *        frente a SU PROPIA referencia reciente (mejor de sus últimas 6 sesiones
  *        en 120 días). Nunca kg absolutos: un día de pierna no "gana" a uno de
  *        brazos por mover más kilos.
- *  - P · CERCANÍA AL FALLO: media de todas las series. Sin etiqueta se estima
- *        el RIR con Epley contra la referencia (con descuento por la fatiga
- *        acumulada entre series); las etiquetas Fallo / RIR 0 / RIR 1 y la ayuda
- *        de Fede solo pueden SUBIRLA y con tope (+0,15), así los meses sin
+ *  - P · CERCANÍA AL FALLO: media de las series de TRABAJO (≥ 90 % de la carga
+ *        más alta del ejercicio ese día: las de aproximación de una rampa o
+ *        pirámide no cuentan; con series rectas cuentan todas). Sin etiqueta se
+ *        estima el RIR con Epley contra la referencia (con descuento por la
+ *        fatiga acumulada entre series); las etiquetas Fallo / RIR 0 / RIR 1 y la
+ *        ayuda de Fede solo pueden SUBIRLA y con tope (+0,15), así los meses sin
  *        etiquetas no salen artificialmente flojos.
  *  - F · VOLUMEN: √min(1, series del día / series de un día normal tuyo).
  *        Solo penaliza las sesiones cortas (parcial/extra); pasarse no suma.
@@ -21,11 +23,15 @@
  *  - Autocalibrado por perfil: ninguna constante en kg (invariante a escala).
  *  - Primera vez de un ejercicio → contribución neutra (0,65), encogida hacia
  *    neutro mientras haya < 3 sesiones previas.
- *  - Asistidos (Dominadas): más ayuda = menos carga efectiva.
- *  - Series ≥ 1,5× la referencia = errata probable → neutras y no contaminan
- *    la referencia (si TODAS las series lo son, es un cambio de máquina/régimen
- *    y la referencia se reinicia). Las series muy por DEBAJO no son erratas:
- *    un día de técnica al 30 % es un día suave.
+ *  - Asistidos (Dominadas): carga efectiva = peso corporal − ayuda, y 0 kg es
+ *    "sin ayuda" (la primera dominada sin ayuda es un récord). Peso corporal =
+ *    el registrado (último ≤ fecha) o, sin registros, 2 × la ayuda máxima usada
+ *    nunca (si la ayuda de partida fue pequeña, esta estimación se queda corta).
+ *  - Series > 1,5× la referencia = errata probable → neutras y no contaminan
+ *    la referencia. Si en la SIGUIENTE sesión del ejercicio vuelven a salir
+ *    muy por encima y a nivel parecido, es un cambio de máquina/régimen y pasan
+ *    a ser la referencia (una errata no se repite). Las series muy por DEBAJO
+ *    no son erratas: un día de técnica al 30 % es un día suave.
  *  - Otro gimnasio SIN factor de equivalencia para un ejercicio → referencia
  *    propia de ese gimnasio (comparar sus kg con los de Entrena-T daría récords
  *    y descargas falsos durante semanas).
@@ -35,15 +41,17 @@
  * RIR 0-2, descargas): un día a la altura de tus marcas ≈ 65-70, un día con
  * 2 reps en reserva o un 5-10 % por debajo ≈ 40-58, récords ≥ 75.
  *
- * Modelo diseñado con un agente externo y validado con fixtures; umbrales
- * calibrados solo con datos sintéticos. Cambiar constantes recolorea TODO el
- * histórico: subir MODELO_INTENSIDAD_VERSION si se tocan.
+ * Modelo diseñado con un agente externo, validado con fixtures y auditado;
+ * umbrales calibrados solo con datos sintéticos. Cambiar el modelo recolorea
+ * TODO el histórico: los tests "golden" de test-logic.mts lo detectan; si el
+ * cambio es intencionado, actualizarlos y subir MODELO_INTENSIDAD_VERSION.
  */
 import type { GimnasioId, Sesion } from '../types/models'
 import { GIMNASIO_REFERENCIA, serieConDatos } from '../types/models'
 import { nombreCanonico, normalizarNombre } from './normalizar'
 
-export const MODELO_INTENSIDAD_VERSION = 1
+/** Versión del modelo: sube con cada cambio que altera los scores (ver tests golden). */
+export const MODELO_INTENSIDAD_VERSION = 2
 
 // ── Niveles ──────────────────────────────────────────────────────────────────
 
@@ -100,7 +108,8 @@ const K = {
   W_C: 0.4, W_P: 0.6,
   S_PRIOR: 15,       // series de un día normal mientras no haya historial
   N_VOL_DIA: 6, N_VOL_GLOBAL: 8,
-  K_ASIST: 2,        // peso corporal estimado ≈ 2 × la ayuda máxima usada
+  K_ASIST: 2,        // sin registros de peso: peso corporal ≈ 2 × la ayuda máxima usada nunca
+  TRABAJO: 0.9,      // serie de trabajo: ≥ 90 % de la carga más alta del ejercicio ese día
 }
 
 // ── Utilidades ───────────────────────────────────────────────────────────────
@@ -145,16 +154,43 @@ export function esAsistenciaPorNombre(nombre: string): boolean {
 type Modo = 'carga' | 'corporal' | 'asistido'
 interface Entrada { fecha: string; v: number }
 interface EntradaAsist { fecha: string; pares: [ayuda: number, reps: number][] }
-interface EstadoEj { carga: Entrada[]; corporal: Entrada[]; asistido: EntradaAsist[] }
+interface EstadoEj {
+  carga: Entrada[]
+  corporal: Entrada[]
+  asistido: EntradaAsist[]
+  /**
+   * Ayuda máxima (robusta) usada NUNCA en este ejercicio. El peso corporal
+   * estimado sale de aquí y no de la ventana: si saliera de la ventana se
+   * hundiría al bajar la ayuda y 7,5 → 7,5 kg parecería un récord.
+   */
+  ayudaMax: number
+  /** Series muy por encima de la referencia en la última sesión: si se repiten, son la nueva referencia */
+  cand: { carga?: Entrada; corporal?: Entrada; asistido?: EntradaAsist }
+}
 
-interface SerieCruda { modo: Modo; kg: number; reps: number; atipica: boolean }
+interface SerieEval {
+  ie: number
+  /** null = sin kg o reps válidos */
+  modo: Modo | null
+  /** Carga efectiva (kg, o peso corporal − ayuda); null a peso corporal puro */
+  carga: number | null
+  kg: number
+  reps: number
+  R: number | null
+  rir: number
+  w: number
+  atipica: boolean
+  conRef: boolean
+  /** Cercanía al fallo declarada (etiqueta o ayuda de Fede); 0 si no hay */
+  el: number
+}
+
 interface Unidad {
   n: number
   w: number
   Rtop: number | null
   evaluables: number
   atipicas: number
-  crudas: SerieCruda[]
   clave: string
   modo: Modo
 }
@@ -167,9 +203,42 @@ export interface OpcionesIntensidad {
    * Entrena-T). Por defecto false: cada gimnasio sin factor usa su referencia.
    */
   tieneEquivalencia?: (nombre: string, gimnasio: GimnasioId) => boolean
+  /**
+   * Peso corporal registrado en esa fecha (el último registro ≤ fecha, nunca
+   * uno posterior: causalidad). Sin registros se estima con la ayuda máxima.
+   */
+  pesoCorporal?: (fecha: string) => number | null
+}
+
+/**
+ * pesoCorporal(fecha) a partir de los registros de peso del store (vienen del
+ * más reciente al más antiguo): el último registro ≤ fecha, nunca uno
+ * posterior, para que registrar el peso hoy no recoloree días pasados.
+ */
+export function crearPesoCorporal(registros: { fecha: string; pesoKg: number }[]): (fecha: string) => number | null {
+  const pesos = registros
+    .filter((r) => Number.isFinite(r.pesoKg) && r.pesoKg > 0)
+    .map((r) => ({ fecha: r.fecha, kg: r.pesoKg }))
+    .sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0))
+  return (fecha) => {
+    let lo = 0, hi = pesos.length - 1, kg: number | null = null
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (pesos[mid].fecha <= fecha) { kg = pesos[mid].kg; lo = mid + 1 } else hi = mid - 1
+    }
+    return kg
+  }
 }
 
 const esDiaNormal = (dia: Sesion['dia']): dia is 1 | 2 | 3 => dia === 1 || dia === 2 || dia === 3
+
+/** Magnitud comparable de una entrada de referencia (para confirmar un cambio de máquina) */
+function fuerza(modo: Modo, e: Entrada | EntradaAsist, pc: number): number {
+  if (modo === 'carga') return (e as Entrada).v
+  if (modo === 'corporal') return 30 + (e as Entrada).v
+  const vs = (e as EntradaAsist).pares.map(([a, r]) => epley(pc - a, r)).filter((v) => v > 0)
+  return vs.length > 0 ? Math.max(...vs) : 0
+}
 
 // ── Cálculo ──────────────────────────────────────────────────────────────────
 
@@ -183,6 +252,7 @@ export function calcularIntensidadDias(
 ): Map<string, IntensidadDia> {
   const esAsistencia = opciones.esAsistencia ?? esAsistenciaPorNombre
   const tieneEquivalencia = opciones.tieneEquivalencia ?? (() => false)
+  const pesoCorporal = opciones.pesoCorporal ?? (() => null)
 
   // Deduplicar por id (el pull de Supabase puede traer la misma sesión dos veces)
   const porFecha = new Map<string, Sesion[]>()
@@ -196,6 +266,11 @@ export function calcularIntensidadDias(
   }
 
   const estado = new Map<string, EstadoEj>()
+  const estadoDe = (clave: string): EstadoEj => {
+    let st = estado.get(clave)
+    if (!st) { st = { carga: [], corporal: [], asistido: [], ayudaMax: 0, cand: {} }; estado.set(clave, st) }
+    return st
+  }
   const volDia: Record<string, number[]> = { 1: [], 2: [], 3: [] }
   const volGlobal: number[] = []
   const out = new Map<string, IntensidadDia>()
@@ -225,88 +300,130 @@ export function calcularIntensidadDias(
     const ventana = <T extends { fecha: string }>(arr: T[] | undefined): T[] =>
       (arr ?? []).filter((x) => diasEntre(x.fecha, fecha) <= K.DIAS_REF).slice(-K.N_REF)
 
-    // Ayuda máxima robusta por ejercicio asistido (ventana + hoy) → peso corporal estimado
-    const pesoCorpEst = new Map<string, number>()
+    // Peso corporal por ejercicio asistido: el registrado o, sin registros,
+    // K_ASIST × la ayuda máxima robusta usada nunca (no se hunde al bajar la ayuda).
+    // Mismo valor para hoy y para la referencia → misma ayuda y reps = R 1 exacto.
+    const pcDia = new Map<string, number>()
+    const ayudaMaxHoy = new Map<string, number>()
+    const bwReal = pesoCorporal(fecha)
     for (const e of ejs) {
-      if (!esAsistencia(e.nombre) || pesoCorpEst.has(e.clave)) continue
-      const A = ventana(estado.get(e.clave)?.asistido).flatMap((x) => x.pares.map(([a]) => a))
+      if (!esAsistencia(e.nombre) || pcDia.has(e.clave)) continue
+      const A = ventana(estado.get(e.clave)?.asistido).flatMap((x) => x.pares.map(([a]) => a)).filter((a) => a > 0)
       for (const e2 of ejs) if (e2.clave === e.clave) for (const s of e2.series) {
-        if (s.pesoKg !== '' && Number(s.pesoKg) > 0 && s.reps !== '' && Number(s.reps) >= 1) A.push(Number(s.pesoKg))
+        const a = s.pesoKg === '' ? NaN : Number(s.pesoKg)
+        const r = s.reps === '' ? NaN : Number(s.reps)
+        if (a > 0 && r >= 1) A.push(a)
       }
-      if (A.length > 0) {
-        const m = mediana(A)
-        pesoCorpEst.set(e.clave, K.K_ASIST * Math.max(...A.filter((a) => a <= K.T_ERRATA * m)))
-      }
+      const robMax = A.length > 0 ? Math.max(...A.filter((a) => a <= K.T_ERRATA * mediana(A))) : 0
+      ayudaMaxHoy.set(e.clave, robMax)
+      const estimado = K.K_ASIST * Math.max(estado.get(e.clave)?.ayudaMax ?? 0, robMax)
+      const pc = bwReal !== null && Number.isFinite(bwReal) && bwReal > robMax ? bwReal : estimado
+      // Sin ayudas ni registros (siempre 0 kg): el peso corporal se cancela en R
+      pcDia.set(e.clave, pc > 0 ? pc : 1)
     }
 
-    // 2) Evaluar cada serie
-    const unidades = new Map<string, Unidad>()
-    const eFb: number[] = []
-    const eLab: number[] = []
+    // 2) Evaluar cada serie frente a la referencia de su ejercicio
+    const evals: SerieEval[] = []
     let alLimite = 0, noEvaluables = 0
     ejs.forEach((e, ie) => {
       const st = estado.get(e.clave)
+      // Asistidos: también 0 kg (sin ayuda) es modo asistido, en continuidad
+      // con la ayuda (a peso corporal puro las fórmulas son idénticas: pc se cancela)
       const asist = esAsistencia(e.nombre)
+      const pc = pcDia.get(e.clave) ?? 1
       e.series.forEach((s, idx) => {
+        const fede = e.ayudaFede && idx === e.series.length - 1
+        const el = fede ? 1 : s.etiqueta ? (K.E_ETQ[s.etiqueta] ?? 0) : 0
+        if (s.etiqueta === 'fallo' || s.etiqueta === 'rir0' || fede) alLimite++
         const r = s.reps === '' ? NaN : Number(s.reps)
-        const kg = s.pesoKg === '' ? null : Number(s.pesoKg)
-        let ef = K.NEUTRO
-        if (Number.isFinite(r) && r >= 1 && r <= K.REPS_MAX && kg !== null && kg >= 0) {
-          const modo: Modo = kg === 0 ? 'corporal' : asist ? 'asistido' : 'carga'
-          let ref: number | null = null
-          let R: number | null = null
-          let rir = 0
-          let atipica = false
-          let nVentana = 0
-          if (modo === 'corporal') {
-            const win = ventana(st?.corporal)
-            nVentana = win.length
-            ref = refRobusta(win.map((x) => x.v))
-            if (ref !== null) { R = (30 + r) / (30 + ref); rir = ref - r }
-          } else {
-            let carga: number
-            let vals: number[]
-            if (modo === 'carga') {
-              const win = ventana(st?.carga)
-              nVentana = win.length
-              carga = kg
-              vals = win.map((x) => x.v)
-            } else {
-              const win = ventana(st?.asistido)
-              nVentana = win.length
-              const pc = pesoCorpEst.get(e.clave) ?? 0
-              carga = pc - kg
-              vals = win.map((x) => Math.max(...x.pares.map(([a, rr]) => epley(pc - a, rr))))
-            }
-            ref = refRobusta(vals)
-            if (carga <= 0) atipica = true // ayuda ≥ peso corporal estimado: errata
-            else if (ref !== null) { R = epley(carga, r) / ref; rir = 30 * (ref / carga - 1) - r }
-          }
-          if (R !== null && R > K.R_HI) { atipica = true; R = null }
-          const w = R !== null ? Math.min(1, nVentana / K.N_CONF) : 0
-          if (R !== null) {
-            const fatiga = K.FAT * Math.min(idx, K.FAT_MAX)
-            const rirAj = rir > 0 ? Math.max(0, rir - fatiga) : rir
-            ef = w * cercania(rirAj) + (1 - w) * K.NEUTRO
-          }
-          const uk = `${ie}|${modo}`
-          const u = unidades.get(uk) ?? { n: 0, w, Rtop: null, evaluables: 0, atipicas: 0, crudas: [], clave: e.clave, modo }
-          unidades.set(uk, u)
-          u.n++
-          u.w = Math.max(u.w, w)
-          if (R !== null) u.Rtop = Math.max(u.Rtop ?? -Infinity, R)
-          if (ref !== null || atipica) { u.evaluables++; if (atipica) u.atipicas++ }
-          u.crudas.push({ modo, kg, reps: r, atipica })
-        } else {
+        const kg = s.pesoKg === '' ? NaN : Number(s.pesoKg)
+        if (!(Number.isFinite(r) && r >= 1 && r <= K.REPS_MAX && Number.isFinite(kg) && kg >= 0)) {
           noEvaluables++
+          evals.push({ ie, modo: null, carga: null, kg: 0, reps: 0, R: null, rir: 0, w: 0, atipica: false, conRef: false, el })
+          return
         }
-        let el = s.etiqueta ? (K.E_ETQ[s.etiqueta] ?? 0) : 0
-        if (e.ayudaFede && idx === e.series.length - 1) el = 1
-        if (s.etiqueta === 'fallo' || s.etiqueta === 'rir0' || (e.ayudaFede && idx === e.series.length - 1)) alLimite++
-        eFb.push(ef)
-        eLab.push(Math.max(ef, el))
+        const modo: Modo = asist ? 'asistido' : kg === 0 ? 'corporal' : 'carga'
+        let ref: number | null = null
+        let R: number | null = null
+        let rir = 0
+        let atipica = false
+        let nVentana = 0
+        let carga: number | null = null
+        if (modo === 'corporal') {
+          const win = ventana(st?.corporal)
+          nVentana = win.length
+          ref = refRobusta(win.map((x) => x.v))
+          if (ref !== null) { R = (30 + r) / (30 + ref); rir = ref - r }
+        } else {
+          let vals: number[]
+          if (modo === 'carga') {
+            const win = ventana(st?.carga)
+            nVentana = win.length
+            carga = kg
+            vals = win.map((x) => x.v)
+          } else {
+            const win = ventana(st?.asistido)
+            nVentana = win.length
+            carga = pc - kg
+            vals = win.map((x) => fuerza('asistido', x, pc)).filter((v) => v > 0)
+          }
+          ref = refRobusta(vals)
+          if (carga <= 0) atipica = true // ayuda ≥ peso corporal: errata
+          else if (ref !== null) { R = epley(carga, r) / ref; rir = 30 * (ref / carga - 1) - r }
+        }
+        if (R !== null && R > K.R_HI) { atipica = true; R = null }
+        const w = R !== null ? Math.min(1, nVentana / K.N_CONF) : 0
+        evals.push({ ie, modo, carga, kg, reps: r, R, rir, w, atipica, conRef: ref !== null, el })
       })
     })
+
+    // Series de trabajo: ≥ 90 % de la carga más alta (no atípica) del ejercicio ese día.
+    // Las de aproximación de una rampa/pirámide no cuentan para la cercanía al fallo
+    // (sí para el volumen); con series rectas todas son de trabajo.
+    const topCarga = new Map<string, number>()
+    for (const x of evals) {
+      if (x.modo === null || x.atipica || x.carga === null) continue
+      const uk = `${x.ie}|${x.modo}`
+      topCarga.set(uk, Math.max(topCarga.get(uk) ?? -Infinity, x.carga))
+    }
+
+    const unidades = new Map<string, Unidad>()
+    const eFb: number[] = []
+    const eLab: number[] = []
+    const idxTrabajo = new Map<number, number>()
+    for (const x of evals) {
+      const i = idxTrabajo.get(x.ie) ?? 0
+      if (x.modo === null) {
+        idxTrabajo.set(x.ie, i + 1)
+        eFb.push(K.NEUTRO)
+        eLab.push(Math.max(K.NEUTRO, x.el))
+        continue
+      }
+      const uk = `${x.ie}|${x.modo}`
+      const u = unidades.get(uk) ?? { n: 0, w: x.w, Rtop: null, evaluables: 0, atipicas: 0, clave: ejs[x.ie].clave, modo: x.modo }
+      unidades.set(uk, u)
+      u.n++
+      u.w = Math.max(u.w, x.w)
+      if (x.R !== null) u.Rtop = Math.max(u.Rtop ?? -Infinity, x.R)
+      if (x.conRef || x.atipica) { u.evaluables++; if (x.atipica) u.atipicas++ }
+
+      const top = topCarga.get(uk)
+      const deTrabajo = x.atipica || x.carga === null || top === undefined || x.carga >= K.TRABAJO * top
+      if (!deTrabajo && x.el === 0) continue
+      let ef = K.NEUTRO
+      if (x.R !== null) {
+        const fatiga = K.FAT * Math.min(i, K.FAT_MAX)
+        const rirAj = x.rir > 0 ? Math.max(0, x.rir - fatiga) : x.rir
+        ef = x.w * cercania(rirAj) + (1 - x.w) * K.NEUTRO
+      }
+      if (deTrabajo) {
+        idxTrabajo.set(x.ie, i + 1)
+        eFb.push(ef)
+      }
+      // Serie ligera (p. ej. una bajada al fallo) etiquetada: cuenta SOLO por su
+      // etiqueta; su estimación no rebaja el tope de lo que suben las etiquetas
+      eLab.push(Math.max(ef, x.el))
+    }
 
     // 3) Componentes
     let num = 0, den = 0, sumR = 0, nR = 0, mejoras = 0, pocosDatos = 0, atipicas = 0
@@ -352,7 +469,7 @@ export function calcularIntensidadDias(
     ]
     const notas: string[] = []
     if (pocosDatos > 0) notas.push(`${pocosDatos} ejercicio${pocosDatos !== 1 ? 's' : ''} con pocas sesiones previas: cuenta${pocosDatos !== 1 ? 'n' : ''} de forma neutra.`)
-    if (atipicas > 0) notas.push(`${atipicas} serie${atipicas !== 1 ? 's' : ''} muy por encima de tu marca (¿error al teclear?): no cuenta${atipicas !== 1 ? 'n' : ''}.`)
+    if (atipicas > 0) notas.push(`${atipicas} serie${atipicas !== 1 ? 's' : ''} muy por encima de tu marca: no cuenta${atipicas !== 1 ? 'n' : ''} (¿error al teclear o máquina nueva? Si se repite en la próxima sesión, pasa a ser tu referencia).`)
     if (noEvaluables > 0) notas.push(`${noEvaluables} serie${noEvaluables !== 1 ? 's' : ''} sin kg o reps válidos: neutra${noEvaluables !== 1 ? 's' : ''}.`)
 
     out.set(fecha, {
@@ -360,31 +477,49 @@ export function calcularIntensidadDias(
     })
 
     // 4) Actualizar el estado DESPUÉS de puntuar el día (causalidad)
-    const agg = new Map<string, { clave: string; modo: Modo; v: number; pares: [number, number][]; reset: boolean }>()
-    for (const u of unidades.values()) {
-      // Todas las series comparables "atípicas": cambio de máquina/régimen, no errata
-      const cambio = u.evaluables >= 2 && u.atipicas === u.evaluables
-      const k = `${u.clave}|${u.modo}`
-      const a = agg.get(k) ?? { clave: u.clave, modo: u.modo, v: -Infinity, pares: [], reset: false }
+    type Agg = { clave: string; modo: Modo; v: number; vAt: number; pares: [number, number][]; paresAt: [number, number][] }
+    const agg = new Map<string, Agg>()
+    for (const x of evals) {
+      if (x.modo === null) continue
+      const clave = ejs[x.ie].clave
+      const k = `${clave}|${x.modo}`
+      const a = agg.get(k) ?? { clave, modo: x.modo, v: -Infinity, vAt: -Infinity, pares: [], paresAt: [] }
       agg.set(k, a)
-      if (cambio) a.reset = true
-      for (const x of u.crudas) {
-        if (x.atipica && !cambio) continue
-        if (x.modo === 'carga') a.v = Math.max(a.v, epley(x.kg, x.reps))
-        else if (x.modo === 'corporal') a.v = Math.max(a.v, x.reps)
-        else a.pares.push([x.kg, x.reps])
-      }
+      if (x.atipica && x.carga !== null && x.carga <= 0) continue // ayuda ≥ peso corporal: errata pura
+      const v = x.modo === 'carga' ? epley(x.kg, x.reps) : x.reps
+      if (x.atipica) { a.vAt = Math.max(a.vAt, v); a.paresAt.push([x.kg, x.reps]) }
+      else { a.v = Math.max(a.v, v); a.pares.push([x.kg, x.reps]) }
     }
     for (const a of agg.values()) {
-      const st = estado.get(a.clave) ?? { carga: [], corporal: [], asistido: [] }
-      estado.set(a.clave, st)
-      if (a.modo === 'asistido') {
-        if (a.reset) st.asistido = []
-        if (a.pares.length > 0) pushMax(st.asistido, { fecha, pares: a.pares }, K.N_REF)
+      const st = estadoDe(a.clave)
+      const pc = pcDia.get(a.clave) ?? 1
+      const asist = a.modo === 'asistido'
+      const hoyAt: Entrada | EntradaAsist | null = asist
+        ? (a.paresAt.length > 0 ? { fecha, pares: a.paresAt } : null)
+        : (a.vAt > -Infinity ? { fecha, v: a.vAt } : null)
+      const cand = st.cand[a.modo]
+      // Una errata no se repite; un cambio de máquina/régimen sí: series muy por
+      // encima en DOS sesiones seguidas y a nivel parecido → nueva referencia.
+      const confirma = hoyAt !== null && cand !== undefined && diasEntre(cand.fecha, fecha) <= K.DIAS_REF && (() => {
+        const f0 = fuerza(a.modo, cand, pc), f1 = fuerza(a.modo, hoyAt, pc)
+        return f0 > 0 && f1 / f0 >= 1 / K.T_ERRATA && f1 / f0 <= K.T_ERRATA
+      })()
+      if (confirma) {
+        if (asist) st.asistido = [cand as EntradaAsist, { fecha, pares: [...a.pares, ...a.paresAt] }]
+        else st[a.modo as 'carga' | 'corporal'] = [cand as Entrada, { fecha, v: Math.max(a.v, a.vAt) }]
+        delete st.cand[a.modo]
       } else {
-        if (a.reset) st[a.modo] = []
-        if (a.v > -Infinity) pushMax(st[a.modo], { fecha, v: a.v }, K.N_REF)
+        if (hoyAt) {
+          if (asist) st.cand.asistido = hoyAt as EntradaAsist
+          else st.cand[a.modo as 'carga' | 'corporal'] = hoyAt as Entrada
+        } else delete st.cand[a.modo]
+        if (asist) { if (a.pares.length > 0) pushMax(st.asistido, { fecha, pares: a.pares }, K.N_REF) }
+        else if (a.v > -Infinity) pushMax(st[a.modo as 'carga' | 'corporal'], { fecha, v: a.v }, K.N_REF)
       }
+    }
+    for (const [clave, robMax] of ayudaMaxHoy) {
+      const st = estadoDe(clave)
+      st.ayudaMax = Math.max(st.ayudaMax, robMax)
     }
     for (const s of normales) {
       const n = s.ejercicios
