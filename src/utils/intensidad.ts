@@ -7,9 +7,9 @@
  *        frente a SU PROPIA referencia reciente (mejor de sus últimas 6 sesiones
  *        en 120 días). Nunca kg absolutos: un día de pierna no "gana" a uno de
  *        brazos por mover más kilos.
- *  - P · CERCANÍA AL FALLO: media de las series de TRABAJO (≥ 90 % de la carga
- *        más alta del ejercicio ese día: las de aproximación de una rampa o
- *        pirámide no cuentan; con series rectas cuentan todas). Sin etiqueta se
+ *  - P · CERCANÍA AL FALLO: media de las series, sin las de APROXIMACIÓN (las
+ *        de < 90 % de la carga más alta del ejercicio ANTES de llegar a ella,
+ *        en rampa o pirámide; las back-off posteriores sí cuentan). Sin etiqueta se
  *        estima el RIR con Epley contra la referencia (con descuento por la
  *        fatiga acumulada entre series); las etiquetas Fallo / RIR 0 / RIR 1 y la
  *        ayuda de Fede solo pueden SUBIRLA y con tope (+0,15), así los meses sin
@@ -26,11 +26,11 @@
  *  - Asistidos (Dominadas): carga efectiva = peso corporal − ayuda, y 0 kg es
  *    "sin ayuda" (la primera dominada sin ayuda es un récord). Peso corporal =
  *    el registrado (último ≤ fecha) o, sin registros, 2 × la ayuda máxima usada
- *    nunca (si la ayuda de partida fue pequeña, esta estimación se queda corta).
+ *    (vista en ≥ 2 sesiones; si la ayuda de partida fue pequeña, se queda corta).
  *  - Series > 1,5× la referencia = errata probable → neutras y no contaminan
- *    la referencia. Si en la SIGUIENTE sesión del ejercicio vuelven a salir
- *    muy por encima y a nivel parecido, es un cambio de máquina/régimen y pasan
- *    a ser la referencia (una errata no se repite). Las series muy por DEBAJO
+ *    la referencia. Si son al menos la mitad de las series pesadas del ejercicio
+ *    y en la SIGUIENTE sesión vuelve a pasar a nivel parecido, es un cambio de
+ *    máquina/régimen y pasan a ser la referencia (una errata no se repite). Las series muy por DEBAJO
  *    no son erratas: un día de técnica al 30 % es un día suave.
  *  - Otro gimnasio SIN factor de equivalencia para un ejercicio → referencia
  *    propia de ese gimnasio (comparar sus kg con los de Entrena-T daría récords
@@ -109,7 +109,7 @@ const K = {
   S_PRIOR: 15,       // series de un día normal mientras no haya historial
   N_VOL_DIA: 6, N_VOL_GLOBAL: 8,
   K_ASIST: 2,        // sin registros de peso: peso corporal ≈ 2 × la ayuda máxima usada nunca
-  TRABAJO: 0.9,      // serie de trabajo: ≥ 90 % de la carga más alta del ejercicio ese día
+  TRABAJO: 0.9,      // serie pesada: ≥ 90 % de la carga más alta del ejercicio ese día
 }
 
 // ── Utilidades ───────────────────────────────────────────────────────────────
@@ -159,11 +159,12 @@ interface EstadoEj {
   corporal: Entrada[]
   asistido: EntradaAsist[]
   /**
-   * Ayuda máxima (robusta) usada NUNCA en este ejercicio. El peso corporal
-   * estimado sale de aquí y no de la ventana: si saliera de la ventana se
-   * hundiría al bajar la ayuda y 7,5 → 7,5 kg parecería un récord.
+   * Las 2 mayores ayudas máximas por sesión de TODA la historia. El peso
+   * corporal estimado sale de la 2ª (una ayuda tiene que verse en 2 sesiones:
+   * una errata en una sola no lo envenena) y no de la ventana: si saliera de la
+   * ventana se hundiría al bajar la ayuda y 7,5 → 7,5 kg parecería un récord.
    */
-  ayudaMax: number
+  ayudaTop: number[]
   /** Series muy por encima de la referencia en la última sesión: si se repiten, son la nueva referencia */
   cand: { carga?: Entrada; corporal?: Entrada; asistido?: EntradaAsist }
 }
@@ -268,7 +269,7 @@ export function calcularIntensidadDias(
   const estado = new Map<string, EstadoEj>()
   const estadoDe = (clave: string): EstadoEj => {
     let st = estado.get(clave)
-    if (!st) { st = { carga: [], corporal: [], asistido: [], ayudaMax: 0, cand: {} }; estado.set(clave, st) }
+    if (!st) { st = { carga: [], corporal: [], asistido: [], ayudaTop: [], cand: {} }; estado.set(clave, st) }
     return st
   }
   const volDia: Record<string, number[]> = { 1: [], 2: [], 3: [] }
@@ -301,7 +302,8 @@ export function calcularIntensidadDias(
       (arr ?? []).filter((x) => diasEntre(x.fecha, fecha) <= K.DIAS_REF).slice(-K.N_REF)
 
     // Peso corporal por ejercicio asistido: el registrado o, sin registros,
-    // K_ASIST × la ayuda máxima robusta usada nunca (no se hunde al bajar la ayuda).
+    // K_ASIST × la ayuda máxima usada (robusta en la ventana, y la 2ª mayor de
+    // toda la historia para que no se hunda al bajar la ayuda).
     // Mismo valor para hoy y para la referencia → misma ayuda y reps = R 1 exacto.
     const pcDia = new Map<string, number>()
     const ayudaMaxHoy = new Map<string, number>()
@@ -309,14 +311,15 @@ export function calcularIntensidadDias(
     for (const e of ejs) {
       if (!esAsistencia(e.nombre) || pcDia.has(e.clave)) continue
       const A = ventana(estado.get(e.clave)?.asistido).flatMap((x) => x.pares.map(([a]) => a)).filter((a) => a > 0)
+      let maxHoy = 0
       for (const e2 of ejs) if (e2.clave === e.clave) for (const s of e2.series) {
         const a = s.pesoKg === '' ? NaN : Number(s.pesoKg)
         const r = s.reps === '' ? NaN : Number(s.reps)
-        if (a > 0 && r >= 1) A.push(a)
+        if (a > 0 && r >= 1) { A.push(a); maxHoy = Math.max(maxHoy, a) }
       }
+      if (maxHoy > 0) ayudaMaxHoy.set(e.clave, maxHoy)
       const robMax = A.length > 0 ? Math.max(...A.filter((a) => a <= K.T_ERRATA * mediana(A))) : 0
-      ayudaMaxHoy.set(e.clave, robMax)
-      const estimado = K.K_ASIST * Math.max(estado.get(e.clave)?.ayudaMax ?? 0, robMax)
+      const estimado = K.K_ASIST * Math.max(estado.get(e.clave)?.ayudaTop[1] ?? 0, robMax)
       const pc = bwReal !== null && Number.isFinite(bwReal) && bwReal > robMax ? bwReal : estimado
       // Sin ayudas ni registros (siempre 0 kg): el peso corporal se cancela en R
       pcDia.set(e.clave, pc > 0 ? pc : 1)
@@ -377,21 +380,28 @@ export function calcularIntensidadDias(
       })
     })
 
-    // Series de trabajo: ≥ 90 % de la carga más alta (no atípica) del ejercicio ese día.
-    // Las de aproximación de una rampa/pirámide no cuentan para la cercanía al fallo
-    // (sí para el volumen); con series rectas todas son de trabajo.
-    const topCarga = new Map<string, number>()
-    for (const x of evals) {
-      if (x.modo === null || x.atipica || x.carga === null) continue
+    // Series de APROXIMACIÓN: por debajo del 90 % de la carga más alta (no atípica)
+    // del ejercicio y ANTES de la primera serie con esa carga (rampa/pirámide).
+    // No cuentan para la cercanía al fallo (sí para el volumen). Las ligeras
+    // DESPUÉS de la top (back-off, bajadas) sí cuentan. Con series rectas, todas.
+    const topCarga = new Map<string, { carga: number; pos: number }>()
+    evals.forEach((x, pos) => {
+      if (x.modo === null || x.atipica || x.carga === null) return
       const uk = `${x.ie}|${x.modo}`
-      topCarga.set(uk, Math.max(topCarga.get(uk) ?? -Infinity, x.carga))
+      const t = topCarga.get(uk)
+      if (!t || x.carga > t.carga) topCarga.set(uk, { carga: x.carga, pos })
+    })
+    const pesada = (x: SerieEval, uk: string) => {
+      const t = topCarga.get(uk)
+      return x.atipica || x.carga === null || t === undefined || x.carga >= K.TRABAJO * t.carga
     }
 
     const unidades = new Map<string, Unidad>()
     const eFb: number[] = []
     const eLab: number[] = []
     const idxTrabajo = new Map<number, number>()
-    for (const x of evals) {
+    for (let pos = 0; pos < evals.length; pos++) {
+      const x = evals[pos]
       const i = idxTrabajo.get(x.ie) ?? 0
       if (x.modo === null) {
         idxTrabajo.set(x.ie, i + 1)
@@ -407,8 +417,7 @@ export function calcularIntensidadDias(
       if (x.R !== null) u.Rtop = Math.max(u.Rtop ?? -Infinity, x.R)
       if (x.conRef || x.atipica) { u.evaluables++; if (x.atipica) u.atipicas++ }
 
-      const top = topCarga.get(uk)
-      const deTrabajo = x.atipica || x.carga === null || top === undefined || x.carga >= K.TRABAJO * top
+      const deTrabajo = pesada(x, uk) || pos > topCarga.get(uk)!.pos
       if (!deTrabajo && x.el === 0) continue
       let ef = K.NEUTRO
       if (x.R !== null) {
@@ -420,8 +429,8 @@ export function calcularIntensidadDias(
         idxTrabajo.set(x.ie, i + 1)
         eFb.push(ef)
       }
-      // Serie ligera (p. ej. una bajada al fallo) etiquetada: cuenta SOLO por su
-      // etiqueta; su estimación no rebaja el tope de lo que suben las etiquetas
+      // Serie de aproximación etiquetada: cuenta SOLO por su etiqueta; su
+      // estimación no rebaja el tope de lo que suben las etiquetas
       eLab.push(Math.max(ef, x.el))
     }
 
@@ -477,15 +486,17 @@ export function calcularIntensidadDias(
     })
 
     // 4) Actualizar el estado DESPUÉS de puntuar el día (causalidad)
-    type Agg = { clave: string; modo: Modo; v: number; vAt: number; pares: [number, number][]; paresAt: [number, number][] }
+    type Agg = { clave: string; modo: Modo; v: number; vAt: number; pares: [number, number][]; paresAt: [number, number][]; pesadas: number; nAt: number }
     const agg = new Map<string, Agg>()
     for (const x of evals) {
       if (x.modo === null) continue
       const clave = ejs[x.ie].clave
       const k = `${clave}|${x.modo}`
-      const a = agg.get(k) ?? { clave, modo: x.modo, v: -Infinity, vAt: -Infinity, pares: [], paresAt: [] }
+      const a = agg.get(k) ?? { clave, modo: x.modo, v: -Infinity, vAt: -Infinity, pares: [], paresAt: [], pesadas: 0, nAt: 0 }
       agg.set(k, a)
+      if (pesada(x, `${x.ie}|${x.modo}`)) a.pesadas++
       if (x.atipica && x.carga !== null && x.carga <= 0) continue // ayuda ≥ peso corporal: errata pura
+      if (x.atipica) a.nAt++
       const v = x.modo === 'carga' ? epley(x.kg, x.reps) : x.reps
       if (x.atipica) { a.vAt = Math.max(a.vAt, v); a.paresAt.push([x.kg, x.reps]) }
       else { a.v = Math.max(a.v, v); a.pares.push([x.kg, x.reps]) }
@@ -494,13 +505,18 @@ export function calcularIntensidadDias(
       const st = estadoDe(a.clave)
       const pc = pcDia.get(a.clave) ?? 1
       const asist = a.modo === 'asistido'
-      const hoyAt: Entrada | EntradaAsist | null = asist
-        ? (a.paresAt.length > 0 ? { fecha, pares: a.paresAt } : null)
-        : (a.vAt > -Infinity ? { fecha, v: a.vAt } : null)
+      // Candidata a nueva referencia solo si las atípicas son al menos la mitad de
+      // las series pesadas (≥ 90 % de la top): [900, 90, 90] es una errata, pero
+      // [aprox., 180, 180] o [aprox., aprox., 180] tras 90 kg es una máquina nueva
+      const hayCand = a.nAt > 0 && 2 * a.nAt >= a.pesadas
+      const hoyAt: Entrada | EntradaAsist | null = !hayCand ? null : asist
+        ? { fecha, pares: a.paresAt }
+        : { fecha, v: a.vAt }
       const cand = st.cand[a.modo]
       // Una errata no se repite; un cambio de máquina/régimen sí: series muy por
-      // encima en DOS sesiones seguidas y a nivel parecido → nueva referencia.
-      const confirma = hoyAt !== null && cand !== undefined && diasEntre(cand.fecha, fecha) <= K.DIAS_REF && (() => {
+      // encima en DOS sesiones SEGUIDAS del ejercicio y a nivel parecido → nueva
+      // referencia (la candidata se borra en cuanto hay una sesión sin ellas)
+      const confirma = hoyAt !== null && cand !== undefined && (() => {
         const f0 = fuerza(a.modo, cand, pc), f1 = fuerza(a.modo, hoyAt, pc)
         return f0 > 0 && f1 / f0 >= 1 / K.T_ERRATA && f1 / f0 <= K.T_ERRATA
       })()
@@ -517,9 +533,9 @@ export function calcularIntensidadDias(
         else if (a.v > -Infinity) pushMax(st[a.modo as 'carga' | 'corporal'], { fecha, v: a.v }, K.N_REF)
       }
     }
-    for (const [clave, robMax] of ayudaMaxHoy) {
+    for (const [clave, maxHoy] of ayudaMaxHoy) {
       const st = estadoDe(clave)
-      st.ayudaMax = Math.max(st.ayudaMax, robMax)
+      st.ayudaTop = [...st.ayudaTop, maxHoy].sort((a, b) => b - a).slice(0, 2)
     }
     for (const s of normales) {
       const n = s.ejercicios

@@ -297,9 +297,10 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   ]
   for (const [nombreVar, series] of variantesMaq) {
     const maq = (f: string, kg = 180) => sesI(f, 1, [ejI('Peso muerto', series(kg)), ...sinPM(f)])
-    const fs = [0, 7, 14, 21].map((d) => masDias(F, d))
+    // 2 sesiones en la máquina nueva (la 2ª confirma) y la 3ª ya se mide
+    const fs = [0, 7].map((d) => masDias(F, d))
     const hMaq = [...base, ...fs.map((f) => maq(f))]
-    const tras = masDias(F, 28)
+    const tras = masDias(F, 14)
     const igual = dia([...hMaq, maq(tras)], tras).score
     const mas5 = dia([...hMaq, maq(tras, 189)], tras).score
     const menos10 = dia([...hMaq, maq(tras, 162)], tras).score
@@ -389,7 +390,10 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
     console.log(`   [intensidad] rampa ${rampa.score} · rectas ${recta.score} · rampa al 60 % ${rampaDescarga.score} · + bajada al 70 % ${bajadaSin.score} · + bajada al fallo ${bajadaFallo.score}`)
     check('intensidad: rampa a la altura de tus marcas → Intenso (igual que series rectas)', rampa.nivel === 3 && Math.abs(rampa.score - recta.score) <= 2)
     check('intensidad: rampa al 60 % → Suave', rampaDescarga.nivel === 1)
-    check('intensidad: una bajada ligera sin etiqueta no rebaja el día; al fallo, lo sube', bajadaSin.score >= rampa.score && bajadaFallo.score > bajadaSin.score)
+    check('intensidad: una bajada fácil (≈10 reps en reserva) baja el día; etiquetada al fallo puntúa más', bajadaSin.score < rampa.score && bajadaFallo.score > bajadaSin.score)
+    // Una etiqueta nunca baja el día, tampoco en una serie de aproximación
+    const aproxEt = dia([...hR('rampa'), sesI(fR, 1, sesR(fR, 'rampa').ejercicios.map((e) => ({ ...e, series: e.series.map((x, j) => (j === 0 ? { ...x, etiqueta: 'rir1' as const } : x)) })))], fR)
+    check('intensidad: etiquetar una serie de aproximación nunca baja el día', aproxEt.score >= rampa.score)
   }
   // Cercanía al fallo aislada: misma serie top, pero las demás muy lejos del fallo → baja
   const lejos = dia([...base, tipo(F, 1, { caida: 4 })])
@@ -426,6 +430,44 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   // Volumen de referencia = mediana: una sesión muy larga no hace "corta" a la siguiente normal
   const trasLarga = dia([...base, tipo(F, 1, { series: 5 }), tipo(sig, 1)], sig)
   check('intensidad: una sesión larga aislada no rebaja el volumen de las siguientes', trasLarga.score === normal.score)
+  // Back-off tras la serie top: SÍ cuentan (solo se excluyen las de aproximación ANTES de la top)
+  {
+    const tb = (f: string, rb: number) => sesI(f, 1, [ejI('Sentadilla', [[5, 100], [rb, 80], [rb, 80], [rb, 80]]), ...sinPM(f).slice(0, 3)])
+    const hB = Array.from({ length: 6 }, (_, w) => tb(masDias(LUNES0, 7 * w), 8))
+    const duro = dia([...hB, tb(F, 11)]), facil = dia([...hB, tb(F, 5)])
+    console.log(`   [intensidad] top 100×5 + back-off 3×11 @80 % ${duro.score} · 3×5 @80 % ${facil.score}`)
+    check('intensidad: back-off cerca del fallo puntúa más que back-off fácil', duro.score > facil.score + 3)
+  }
+  // Erratas que NO deben convertirse en referencia (las sesiones normales siguen a tu nivel, sin notas)
+  {
+    const jal = (f: string, series: SerieSpec[]) => sesI(f, 1, [ejI('Jalón al pecho', series), ...tipo(f, 1).ejercicios.slice(1)])
+    const dias4 = [0, 7, 14, 21].map((d) => masDias(F, d))
+    const casos: [string, SerieSpec[][]][] = [
+      ['errata, normal, errata, normal (no seguidas)', [[[10, 600], [10, 600], [9, 600]], [[10, 60], [10, 60], [9, 60]], [[10, 600], [10, 600], [9, 600]], [[10, 60], [10, 60], [9, 60]]]],
+      ['una serie errónea en dos sesiones seguidas', [[[10, 600], [10, 60], [9, 60]], [[10, 60], [10, 600], [9, 60]], [[10, 60], [10, 60], [9, 60]], [[10, 60], [10, 60], [9, 60]]]],
+      ['dos erratas seguidas a distinto nivel (600 y 900)', [[[10, 600], [10, 600], [9, 600]], [[10, 900], [10, 900], [9, 900]], [[10, 60], [10, 60], [9, 60]], [[10, 60], [10, 60], [9, 60]]]],
+    ]
+    for (const [lbl, ss] of casos) {
+      const m = calc([...base, ...ss.map((x, i) => jal(dias4[i], x))])
+      const normales = ss.map((x, i) => [x, dias4[i]] as const).filter(([x]) => x.every(([, kg]) => kg === 60)).map(([, f]) => m.get(f)!)
+      check(`intensidad: no adopta erratas — ${lbl}`, normales.every((v) => v.score === normal.score && v.notas.length === 0 && v.componentes[0].texto === '100 % de tu mejor reciente'))
+    }
+  }
+  // Dominadas: una errata en la PRIMERA sesión (300 en vez de 30, autorrellenada) no deja mal
+  // el peso estimado: los cambios de ayuda posteriores puntúan igual que sin la errata
+  {
+    const ayudas = [30, 30, 30, 30, 25, 25, 35, 30, 20]
+    const dom1 = (f: string, a: number) => sesI(f, 3, [ejI('Dominadas', [[8, a], [8, a], [7, a]]), ...tipo(f, 3).ejercicios.slice(1)])
+    const fechas = ayudas.map((_, i) => masDias(LUNES0, 7 * i))
+    const limpio = calc(ayudas.map((a, i) => dom1(fechas[i], a)))
+    const conErrata = calc(ayudas.map((a, i) => dom1(fechas[i], i === 0 ? 300 : a)))
+    console.log(`   [intensidad] ayuda ${ayudas.join('/')}: limpio ${fechas.map((f) => limpio.get(f)!.score).join(' ')} · 1ª sesión 300 ${fechas.map((f) => conErrata.get(f)!.score).join(' ')}`)
+    check('intensidad: errata en la 1ª sesión de dominadas no envenena el peso estimado', fechas.slice(1).every((f) => conErrata.get(f)!.score === limpio.get(f)!.score))
+    // Un peso registrado MENOR que la ayuda (errata en el peso) se ignora: se usa la estimación
+    const h = ayudas.map((a, i) => dom1(fechas[i], a))
+    const mBajo = calcularIntensidadDias(h, { pesoCorporal: () => 20 })
+    check('intensidad: peso registrado menor que la ayuda se ignora', fechas.every((f) => mBajo.get(f)!.score === limpio.get(f)!.score))
+  }
   // Más de 50 "reps" = segundos (plancha): no evaluable
   check('intensidad: más de 50 "reps" (segundos) → serie no evaluable', dia([...base, sesI(F, 1, [...tipo(F, 1).ejercicios, ejI('Plancha', [[60, 0], [45, 0]])])]).notas.some((t) => t.includes('sin kg o reps válidos')))
 
