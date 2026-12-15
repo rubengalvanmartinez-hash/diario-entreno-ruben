@@ -4,16 +4,17 @@ import { ChevronLeft, ChevronRight, Flame, FileText } from 'lucide-react'
 import { useShallow } from 'zustand/shallow'
 import { useFitLogStore } from '../store/useFitLogStore'
 import { useHistorialRef } from '../hooks/useHistorialRef'
-import type { Sesion } from '../types/models'
+import { GIMNASIO_REFERENCIA, type Sesion } from '../types/models'
 import { ResumenSesion, DIA_NOMBRE } from './SesionPage'
 import {
   calcularIntensidadDias,
+  crearPesoCorporal,
   NIVELES_INTENSIDAD,
   nivelDeScore,
   type IntensidadDia,
   type NivelIntensidad,
 } from '../utils/intensidad'
-import { tieneEquivalencia } from '../utils/equivalencias'
+import { nombreCanonico } from '../utils/normalizar'
 
 // ── Utilidades de fecha (todo en fecha local, formato ISO YYYY-MM-DD) ─────────
 
@@ -104,6 +105,7 @@ export default function HistorialPage() {
   // Historial "crudo" (kg reales de cada gimnasio) para mostrar las series
   const historialCrudo = useFitLogStore(useShallow((s) => s.historialSesiones))
   const equivalencias = useFitLogStore(useShallow((s) => s.equivalencias))
+  const registrosPeso = useFitLogStore(useShallow((s) => s.registrosPeso))
 
   const [rango, setRango] = useState<Rango>('1m')
   // Desplazamiento hacia atrás en bloques del tamaño del rango (0 = el actual)
@@ -116,18 +118,25 @@ export default function HistorialPage() {
 
   // Intensidad de cada día: una pasada causal sobre TODO el historial (no
   // depende del rango visible, así un día no cambia de color al cambiar de vista)
-  // (sin factor de equivalencia, cada gimnasio se compara solo consigo mismo)
-  const intensidad = useMemo(
-    () => calcularIntensidadDias(historialRef, {
-      tieneEquivalencia: (nombre, gimnasio) => tieneEquivalencia(equivalencias, nombre, gimnasio),
-    }),
-    [historialRef, equivalencias],
-  )
+  const intensidad = useMemo(() => calcularIntensidadDias(historialRef, {
+    // Solo un factor válido (finito > 0) convierte a kg de Entrena-T, igual que
+    // factorEquivalencia; sin él, cada gimnasio se compara solo consigo mismo
+    tieneEquivalencia: (nombre, gimnasio) => {
+      if (gimnasio === GIMNASIO_REFERENCIA) return false
+      const f = equivalencias[nombreCanonico(nombre)]
+      return typeof f === 'number' && Number.isFinite(f) && f > 0
+    },
+    // Peso corporal para las Dominadas asistidas (último registro ≤ fecha)
+    pesoCorporal: crearPesoCorporal(registrosPeso),
+  }), [historialRef, equivalencias, registrosPeso])
 
-  // Sesiones agrupadas por fecha
+  // Sesiones agrupadas por fecha (sin duplicados por id, como la intensidad)
   const porFecha = useMemo(() => {
     const map = new Map<string, Sesion[]>()
+    const vistos = new Set<string>()
     for (const s of historialCrudo) {
+      if (vistos.has(s.id)) continue
+      vistos.add(s.id)
       const lista = map.get(s.fecha) ?? []
       lista.push(s)
       map.set(s.fecha, lista)
@@ -244,12 +253,11 @@ export default function HistorialPage() {
       </div>
 
       {/* Filtro de rango */}
-      <div className="grid grid-cols-4 gap-1 bg-zinc-900 border border-zinc-800 rounded-2xl p-1" role="tablist" aria-label="Rango del mapa">
+      <div className="grid grid-cols-4 gap-1 bg-zinc-900 border border-zinc-800 rounded-2xl p-1" role="group" aria-label="Rango del mapa">
         {RANGOS.map((r) => (
           <button
             key={r.id}
-            role="tab"
-            aria-selected={r.id === rango}
+            aria-pressed={r.id === rango}
             onClick={() => cambiarRango(r.id)}
             className={[
               'py-2 rounded-xl text-xs font-bold transition-colors',
@@ -423,10 +431,11 @@ function MesGrande({
                 'text-[12px] font-bold tabular-nums transition-transform',
                 info ? 'active:scale-95' : 'cursor-default',
                 claseDia(info, iso > hoyIso),
-                esHoy ? 'ring-2 ring-white ring-offset-2 ring-offset-zinc-900' : '',
-                sel ? 'ring-2 ring-sky-300 ring-offset-2 ring-offset-zinc-900' : '',
+                // Un solo anillo: la selección manda sobre "hoy"
+                sel ? 'ring-2 ring-sky-300 ring-offset-2 ring-offset-zinc-900'
+                  : esHoy ? 'ring-2 ring-white ring-offset-2 ring-offset-zinc-900' : '',
               ].join(' ')}
-              aria-label={`${fmtCorta(iso)}${info ? `, ${textoNivel(info)}${nSes > 1 ? `, ${nSes} sesiones` : ''}` : ''}`}
+              aria-label={`${fmtCorta(iso)}${esHoy ? ' (hoy)' : ''}${info ? `, ${textoNivel(info)}${nSes > 1 ? `, ${nSes} sesiones` : ''}` : ''}`}
               title={info ? textoNivel(info) : undefined}
             >
               {Number(iso.slice(8, 10))}
@@ -454,12 +463,23 @@ function MesMini({
 }) {
   const celdas = celdasMes(mes)
   let dias = 0
-  for (const iso of celdas) if (iso && intensidad.has(iso)) dias++
+  const porNivel: Record<NivelIntensidad, number> = { 1: 0, 2: 0, 3: 0, 4: 0 }
+  for (const iso of celdas) {
+    const info = iso ? intensidad.get(iso) : undefined
+    if (!info) continue
+    dias++
+    if (info.nivel !== null) porNivel[info.nivel]++
+  }
+  // Para lectores de pantalla: el reparto de intensidad, no solo el recuento
+  const reparto = NIVELES.filter((n) => porNivel[n] > 0)
+    .reverse()
+    .map((n) => `${porNivel[n]} ${NIVELES_INTENSIDAD[n].nombre.toLowerCase()}`)
+    .join(', ')
   return (
     <button
       onClick={onClick}
       className="flex flex-col gap-1 text-left rounded-xl active:bg-zinc-800/60 p-0.5"
-      aria-label={`${MESES_LARGO[mesDe(mes)]} ${anioDe(mes)}: ${dias} día${dias !== 1 ? 's' : ''} entrenado${dias !== 1 ? 's' : ''}. Ampliar`}
+      aria-label={`${MESES_LARGO[mesDe(mes)]} ${anioDe(mes)}: ${dias} día${dias !== 1 ? 's' : ''} entrenado${dias !== 1 ? 's' : ''}${reparto ? ` (${reparto})` : ''}. Ampliar`}
     >
       <span className="flex items-baseline justify-between gap-1 px-0.5">
         <span className={['font-bold text-zinc-300 capitalize', compacto ? 'text-[10px]' : 'text-xs'].join(' ')}>
