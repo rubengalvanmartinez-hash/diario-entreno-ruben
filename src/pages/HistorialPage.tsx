@@ -66,16 +66,17 @@ const MESES_DE: Record<Rango, number> = { '1m': 1, '3m': 3, '6m': 6, '1a': 12 }
 
 // ── Colores de intensidad ─────────────────────────────────────────────────────
 // Rampa ordinal de UN solo tono (naranja), validada sobre el fondo oscuro
-// (#18181b): luminosidad monótona, saltos visibles entre niveles y el nivel más
-// bajo a ≥ 2:1 del fondo para que "suave" no se confunda con "sin entreno".
-// El texto va en blanco sobre los dos oscuros y en zinc-950 sobre los claros
-// (contraste ≥ 5:1 en todos).
+// (#18181b): luminosidad monótona con escalones parecidos (contraste con el
+// fondo 2,4 → 4,8 → 7,8 → 13,1, para que Suave y Moderado se distingan en las
+// celdas pequeñas de la vista anual) y el nivel más bajo a ≥ 2:1 del fondo
+// para que "suave" no se confunda con "sin entreno". Texto blanco sobre los
+// dos oscuros y zinc-950 sobre los claros (elegido por APCA).
 
-const COLOR_NIVEL: Record<NivelIntensidad, { bg: string; text: string; hex: string }> = {
-  1: { bg: 'bg-[#9a3412]', text: 'text-white',    hex: '#9a3412' },
-  2: { bg: 'bg-[#c2410c]', text: 'text-white',    hex: '#c2410c' },
-  3: { bg: 'bg-[#f97316]', text: 'text-zinc-950', hex: '#f97316' },
-  4: { bg: 'bg-[#fdba74]', text: 'text-zinc-950', hex: '#fdba74' },
+const COLOR_NIVEL: Record<NivelIntensidad, { bg: string; text: string }> = {
+  1: { bg: 'bg-[#9a3412]', text: 'text-white' },
+  2: { bg: 'bg-[#e2580f]', text: 'text-white' },
+  3: { bg: 'bg-[#fb923c]', text: 'text-zinc-950' },
+  4: { bg: 'bg-[#fed7aa]', text: 'text-zinc-950' },
 }
 const NIVELES: NivelIntensidad[] = [1, 2, 3, 4]
 const CL_VACIO   = 'bg-zinc-800/60 text-zinc-500'
