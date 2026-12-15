@@ -308,6 +308,14 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
     console.log(`   [intensidad] cambio de máquina ×2 (${nombreVar}): 1er día ${primero.score} · luego igual ${igual} · +5 % ${mas5} · −10 % ${menos10}`)
     check(`intensidad: cambio de máquina (${nombreVar}) → 1er día no es récord y luego +5 % sube, −10 % baja`, primero.nivel !== 4 && mas5 > igual && menos10 < igual)
   }
+  // El cambio se confirma aunque la 2ª sesión en la máquina nueva varíe (+6 %): luego se mide
+  {
+    const maqR = (f: string, kg: number) => sesI(f, 1, [ejI('Peso muerto', [[8, kg], [8, kg], [7, kg]]), ...sinPM(f)])
+    const h = [...base, maqR(F, 180), maqR(masDias(F, 7), 190)]
+    const t = masDias(F, 14)
+    const igual = dia([...h, maqR(t, 190)], t), menos10 = dia([...h, maqR(t, 171)], t)
+    check('intensidad: cambio de máquina confirmado aunque la 2ª sesión suba un 6 %', !igual.notas.some((t) => t.includes('muy por encima')) && menos10.score < igual.score)
+  }
   // …pero una errata que no se repite no cambia la referencia (600 → 60)
   const typoUnaVez = calc([...base, conTypo, tipo(sig, 1), tipo(masDias(sig, 7), 1)])
   check('intensidad: una errata aislada no pasa a ser la referencia', typoUnaVez.get(masDias(sig, 7))!.score === normal.score)
@@ -390,10 +398,15 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
     console.log(`   [intensidad] rampa ${rampa.score} · rectas ${recta.score} · rampa al 60 % ${rampaDescarga.score} · + bajada al 70 % ${bajadaSin.score} · + bajada al fallo ${bajadaFallo.score}`)
     check('intensidad: rampa a la altura de tus marcas → Intenso (igual que series rectas)', rampa.nivel === 3 && Math.abs(rampa.score - recta.score) <= 2)
     check('intensidad: rampa al 60 % → Suave', rampaDescarga.nivel === 1)
-    check('intensidad: una bajada fácil (≈10 reps en reserva) baja el día; etiquetada al fallo puntúa más', bajadaSin.score < rampa.score && bajadaFallo.score > bajadaSin.score)
+    check('intensidad: una bajada fácil sin etiqueta baja el día (estimada lejos del fallo)', bajadaSin.score < rampa.score)
+    check('intensidad: marcar "fallo" en una bajada nunca baja el día (cuenta por su etiqueta)', bajadaFallo.score >= rampa.score && bajadaFallo.score > bajadaSin.score)
     // Una etiqueta nunca baja el día, tampoco en una serie de aproximación
     const aproxEt = dia([...hR('rampa'), sesI(fR, 1, sesR(fR, 'rampa').ejercicios.map((e) => ({ ...e, series: e.series.map((x, j) => (j === 0 ? { ...x, etiqueta: 'rir1' as const } : x)) })))], fR)
-    check('intensidad: etiquetar una serie de aproximación nunca baja el día', aproxEt.score >= rampa.score)
+    check('intensidad: etiquetar una serie de aproximación sube el día (cuenta por su etiqueta)', aproxEt.score > rampa.score)
+    // Las de aproximación no fatigan: rampa con la serie top 2 reps por debajo → Moderado, como las rectas
+    const rampaMenos2 = dia([...hR('rampa'), sesI(fR, 1, sesR(fR, 'rampa').ejercicios.map((e) => ({ ...e, series: e.series.map((x, j) => (j === 2 ? { ...x, reps: Number(x.reps) - 2 } : x)) })))], fR)
+    console.log(`   [intensidad] rampa con la top −2 reps: ${rampaMenos2.score}`)
+    check('intensidad: rampa con la top 2 reps por debajo → Moderado (la aproximación no cuenta como fatiga)', rampaMenos2.nivel === 2)
   }
   // Cercanía al fallo aislada: misma serie top, pero las demás muy lejos del fallo → baja
   const lejos = dia([...base, tipo(F, 1, { caida: 4 })])

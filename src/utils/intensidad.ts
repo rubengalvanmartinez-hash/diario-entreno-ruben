@@ -417,7 +417,8 @@ export function calcularIntensidadDias(
       if (x.R !== null) u.Rtop = Math.max(u.Rtop ?? -Infinity, x.R)
       if (x.conRef || x.atipica) { u.evaluables++; if (x.atipica) u.atipicas++ }
 
-      const deTrabajo = pesada(x, uk) || pos > topCarga.get(uk)!.pos
+      const esPesada = pesada(x, uk)
+      const deTrabajo = esPesada || pos > topCarga.get(uk)!.pos
       if (!deTrabajo && x.el === 0) continue
       let ef = K.NEUTRO
       if (x.R !== null) {
@@ -425,12 +426,12 @@ export function calcularIntensidadDias(
         const rirAj = x.rir > 0 ? Math.max(0, x.rir - fatiga) : x.rir
         ef = x.w * cercania(rirAj) + (1 - x.w) * K.NEUTRO
       }
-      if (deTrabajo) {
-        idxTrabajo.set(x.ie, i + 1)
-        eFb.push(ef)
-      }
-      // Serie de aproximación etiquetada: cuenta SOLO por su etiqueta; su
-      // estimación no rebaja el tope de lo que suben las etiquetas
+      if (deTrabajo) idxTrabajo.set(x.ie, i + 1)
+      // Serie LIGERA etiquetada (aproximación, back-off o bajada al fallo):
+      // cuenta solo por su etiqueta. Su estimación es poco fiable (Epley a baja
+      // carga y la fatiga acumulada la dan como muy lejos del fallo) y, si
+      // entrara, marcar "fallo" en una bajada podría BAJAR el día.
+      if (esPesada || x.el === 0) eFb.push(ef)
       eLab.push(Math.max(ef, x.el))
     }
 
