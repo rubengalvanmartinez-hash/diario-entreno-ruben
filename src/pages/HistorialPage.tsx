@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronLeft, ChevronRight, Flame } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Flame, FileText } from 'lucide-react'
 import { useShallow } from 'zustand/shallow'
 import { useFitLogStore } from '../store/useFitLogStore'
 import { useHistorialRef } from '../hooks/useHistorialRef'
@@ -190,13 +190,17 @@ export default function HistorialPage() {
     limpiarSeleccion()
   }
 
-  // Al elegir un día: si hay una sola sesión, abrirla directamente
+  // Al elegir un día se muestra primero su intensidad (el informe es una capa a
+  // pantalla completa y la taparía); desde ahí se abre el informe
   const elegirDia = (iso: string) => {
-    const lista = porFecha.get(iso) ?? []
-    if (lista.length === 0) return
+    if ((porFecha.get(iso) ?? []).length === 0) return
     setDiaSel(iso)
-    setSesionSel(lista.length === 1 ? lista[0] : null)
+    setSesionSel(null)
   }
+  const detalleRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (diaSel) detalleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [diaSel])
 
   // Historial previo para el informe: SOLO sesiones anteriores a la fecha consultada
   const historialPrevio = useMemo(() => {
@@ -204,11 +208,7 @@ export default function HistorialPage() {
     return historialRef.filter((s) => s.fecha < sesionSel.fecha && s.id !== sesionSel.id)
   }, [historialRef, sesionSel])
 
-  const cerrarInforme = () => {
-    setSesionSel(null)
-    // Si ese día tenía una sola sesión, volver directamente al calendario
-    if (diaSel && (porFecha.get(diaSel)?.length ?? 0) <= 1) setDiaSel(null)
-  }
+  const cerrarInforme = () => setSesionSel(null)
 
   const infoSel = diaSel ? intensidad.get(diaSel) : undefined
 
@@ -226,7 +226,7 @@ export default function HistorialPage() {
         <div className="flex-1 min-w-0">
           <h1 className="text-xl font-black text-white leading-tight">Historial de entrenos</h1>
           <p className="text-xs text-zinc-500">
-            {rango === '1m' ? 'Color = intensidad del día · toca un día para ver el informe' : 'Color = intensidad del día · toca un mes para ampliarlo'}
+            {rango === '1m' ? 'Color = intensidad del día · toca un día para ver el detalle' : 'Color = intensidad del día · toca un mes para ampliarlo'}
           </p>
         </div>
         <span className="size-9 rounded-xl bg-orange-500/10 text-orange-400 flex items-center justify-center">
@@ -308,11 +308,23 @@ export default function HistorialPage() {
         <Reparto stats={stats} />
       </div>
 
-      {/* Intensidad del día elegido */}
-      {diaSel && infoSel && <DetalleIntensidad fecha={diaSel} info={infoSel} />}
+      {/* Intensidad del día elegido (+ acceso al informe) */}
+      {diaSel && infoSel && (
+        <div ref={detalleRef} className="flex flex-col gap-2 scroll-mb-28">
+          <DetalleIntensidad fecha={diaSel} info={infoSel} />
+          {sesionesDia.length === 1 && (
+            <button
+              onClick={() => setSesionSel(sesionesDia[0])}
+              className="flex items-center justify-center gap-2 rounded-2xl bg-zinc-100 text-zinc-950 py-3 text-sm font-bold active:scale-[0.98] transition-transform"
+            >
+              <FileText size={16} /> Ver informe del entreno
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Selector cuando un día tiene varias sesiones */}
-      {diaSel && sesionesDia.length > 1 && !sesionSel && (
+      {diaSel && sesionesDia.length > 1 && (
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
           <div className="px-4 py-3 border-b border-zinc-800">
             <p className="text-sm font-bold text-white">{fmtCorta(diaSel)} · {sesionesDia.length} sesiones</p>
@@ -511,11 +523,12 @@ function Reparto({ stats }: {
 function DetalleIntensidad({ fecha, info }: { fecha: string; info: IntensidadDia }) {
   const [y, m, d] = fecha.split('-').map(Number)
   const dt = new Date(y, m - 1, d)
-  const titulo = `${DIAS_LARGO[dt.getDay()]} ${d} de ${MESES_LARGO[m - 1]}`
+  const dow = DIAS_LARGO[dt.getDay()]
+  const titulo = `${dow[0].toUpperCase()}${dow.slice(1)} ${d} de ${MESES_LARGO[m - 1]}`
   if (info.nivel === null) {
     return (
       <div className="bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3">
-        <p className="text-sm font-bold text-white capitalize">{titulo}</p>
+        <p className="text-sm font-bold text-white">{titulo}</p>
         <p className="text-xs text-zinc-500">Sesión registrada sin series con datos: no se puede valorar la intensidad.</p>
       </div>
     )
@@ -529,20 +542,21 @@ function DetalleIntensidad({ fecha, info }: { fecha: string; info: IntensidadDia
           {info.score}
         </span>
         <div className="min-w-0">
-          <p className="text-sm font-bold text-white capitalize">{titulo}</p>
+          <p className="text-sm font-bold text-white">{titulo}</p>
           <p className="text-xs text-zinc-400"><span className="font-bold text-zinc-200">{nv.nombre}</span> · {nv.descripcion}</p>
         </div>
       </div>
       <ul className="flex flex-col gap-1.5">
         {info.componentes.map((comp) => (
-          <li key={comp.id} className="flex flex-col gap-0.5">
+          <li key={comp.id} className="flex flex-col gap-1">
             <div className="flex items-baseline justify-between gap-2 text-[11px]">
               <span className="text-zinc-300 font-semibold">{comp.nombre}</span>
-              <span className="text-zinc-500 truncate">{comp.texto}</span>
+              <span className="text-zinc-400 tabular-nums font-semibold">{comp.valor}</span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden" aria-hidden>
               <div className="h-full rounded-full bg-zinc-400" style={{ width: `${Math.max(2, Math.min(100, comp.valor))}%` }} />
             </div>
+            <span className="text-[11px] text-zinc-500 leading-snug">{comp.texto}</span>
           </li>
         ))}
       </ul>
