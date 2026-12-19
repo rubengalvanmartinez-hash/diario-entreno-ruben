@@ -22,6 +22,8 @@ import {
   type UsuarioSupabase,
 } from '../services/supabase'
 import { useFitLogStore } from '../store/useFitLogStore'
+import { revisarSesionActiva } from '../services/cierreSesion'
+import { hayOpsDeSesion } from '../services/syncQueue'
 
 // ---------------------------------------------------------------------------
 // Debug localStorage
@@ -181,7 +183,7 @@ export default function LoginPage() {
     setFase('cargando-datos')
     const idSupabase = esRuben ? RUBEN_UUID : u.id
     try {
-      await forzarSincronizacionPendientes(idSupabase).catch(console.error)
+      await forzarSincronizacionPendientes(idSupabase, { omitir: hayOpsDeSesion }).catch(console.error)
       const sesionesLocales = useFitLogStore.getState().historialSesiones
       const { sesiones, registrosPeso } = await cargarDatosUsuario(idSupabase)
       if (sesiones.length > 0) {
@@ -217,6 +219,9 @@ export default function LoginPage() {
     } catch {
       console.warn('[Login] Sin conexión — usando datos locales cacheados')
     }
+    // Sesión de este usuario que quedó abierta (p. ej. se cerró la app en el resumen):
+    // archivarla y subirla. Después de la carga de arriba para no solaparse con ella.
+    revisarSesionActiva('arranque')
     navigate('/', { replace: true })
   }
 

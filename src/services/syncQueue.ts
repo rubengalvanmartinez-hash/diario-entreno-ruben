@@ -1,41 +1,21 @@
 import type { Sesion, SesionEjercicio } from '../types/models'
-import { sincronizarEjercicioSupabase } from './supabase'
+import {
+  sincronizarEjercicioSupabase,
+  sincronizarEntrenoSupabase,
+  completarSesionSupabase,
+} from './supabase'
+import { useFitLogStore } from '../store/useFitLogStore'
+import { ColaSync, type OpCola, type ResultadoEncolar, type SesionInfo, type SyncStatus } from './colaSync'
+
+export type { SyncStatus } from './colaSync'
 
 // ---------------------------------------------------------------------------
-// Types
+// Cola persistente en localStorage (sobrevive a cerrar la app)
+// Toda escritura en la tabla `entrenos` desde la app pasa por aquí, de una en una.
 // ---------------------------------------------------------------------------
 
-export type SyncStatus = 'syncing' | 'synced' | 'error' | 'offline'
-
-type SesionInfo = Pick<Sesion, 'id' | 'fecha' | 'dia' | 'gimnasio'>
-
-interface EjercicioOp {
-  id: string
-  type: 'ejercicio'
-  usuarioId: string
-  sesion: SesionInfo
-  ejercicio: SesionEjercicio
-  retries: number
-}
-
-type QueueOp = EjercicioOp
-
-// ---------------------------------------------------------------------------
-// Persistencia en localStorage
-// ---------------------------------------------------------------------------
-
-const QUEUE_KEY     = 'fitlog-sync-queue'
-const MAX_RETRIES   = 3
+const QUEUE_KEY = 'fitlog-sync-queue'
 const RETRY_INTERVAL_MS = 30_000
-
-function loadQueue(): QueueOp[] {
-  try { return JSON.parse(localStorage.getItem(QUEUE_KEY) ?? '[]') as QueueOp[] }
-  catch { return [] }
-}
-
-function saveQueue(q: QueueOp[]): void {
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(q))
-}
 
 // ---------------------------------------------------------------------------
 // Estado y suscriptores
@@ -43,7 +23,7 @@ function saveQueue(q: QueueOp[]): void {
 
 type StatusListener = (s: SyncStatus) => void
 const listeners = new Set<StatusListener>()
-let _status: SyncStatus = loadQueue().length > 0 ? 'error' : 'synced'
+let _status: SyncStatus = 'synced'
 
 function setStatus(s: SyncStatus): void {
   if (_status === s) return
@@ -59,47 +39,38 @@ export function subscribeSyncStatus(fn: StatusListener): () => void {
 }
 
 // ---------------------------------------------------------------------------
-// Procesado de la cola
+// Instancia
 // ---------------------------------------------------------------------------
 
-let flushing = false
+const cola = new ColaSync(
+  {
+    leer: () => JSON.parse(localStorage.getItem(QUEUE_KEY) ?? '[]') as unknown[],
+    guardar: (ops: OpCola[]) => {
+      try { localStorage.setItem(QUEUE_KEY, JSON.stringify(ops)) }
+      catch (e) { console.error('[Cola] no se pudo guardar la cola', e) }
+    },
+  },
+  {
+    ejercicio: (op) => sincronizarEjercicioSupabase(op.usuarioId, op.sesion, op.ejercicio),
+    sesion:    (op) => sincronizarEntrenoSupabase(op.usuarioId, op.sesion),
+    completar: (op) => completarSesionSupabase(op.usuarioId, op.sesion),
+  },
+  {
+    alSubirSesion: (sesionId) => useFitLogStore.getState().marcarSesionSincronizada(sesionId),
+    onEstado: setStatus,
+    online: () => navigator.onLine,
+  },
+)
 
-async function flushQueue(): Promise<void> {
-  if (flushing) return
-  flushing = true
+_status = cola.ops().length > 0 ? 'error' : 'synced'
 
-  if (!navigator.onLine) {
-    setStatus('offline')
-    flushing = false
-    return
-  }
+/** Intenta vaciar la cola ahora (sin esperar al reintento periódico). */
+export function flushQueue(): Promise<void> {
+  return cola.vaciar()
+}
 
-  const queue = loadQueue()
-  if (queue.length === 0) {
-    setStatus('synced')
-    flushing = false
-    return
-  }
-
-  setStatus('syncing')
-  const remaining: QueueOp[] = []
-
-  for (const op of queue) {
-    try {
-      if (op.type === 'ejercicio') {
-        await sincronizarEjercicioSupabase(op.usuarioId, op.sesion, op.ejercicio)
-      }
-    } catch {
-      if (op.retries + 1 < MAX_RETRIES) {
-        remaining.push({ ...op, retries: op.retries + 1 })
-      }
-      // Si agota reintentos, se descarta (el dato ya está en local)
-    }
-  }
-
-  saveQueue(remaining)
-  setStatus(remaining.length === 0 ? 'synced' : 'error')
-  flushing = false
+function vaciarEnSegundoPlano(): void {
+  cola.vaciar().catch((e) => console.error('[Cola] error inesperado', e))
 }
 
 // ---------------------------------------------------------------------------
@@ -107,30 +78,52 @@ async function flushQueue(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Encola la sincronización de un ejercicio.
- * Si ya existía una op para este ejercicio en esta sesión, la sustituye (idempotente).
+ * Encola la subida de un ejercicio (al pulsar Guardar).
+ * Si ya había una para este ejercicio en esta sesión, la sustituye (idempotente).
  */
 export function enqueueEjercicio(
   usuarioId: string,
   sesion: SesionInfo,
   ejercicio: SesionEjercicio,
 ): void {
-  const opId = `${sesion.id}-${ejercicio.ejercicioId}`
-  const queue = loadQueue().filter(o => o.id !== opId)
-  queue.push({ id: opId, type: 'ejercicio', usuarioId, sesion, ejercicio, retries: 0 })
-  saveQueue(queue)
+  cola.encolarEjercicio(usuarioId, sesion, ejercicio)
   setStatus('syncing')
-  flushQueue()
+  vaciarEnSegundoPlano()
+}
+
+/**
+ * Encola la subida COMPLETA de la sesión (sustituye lo pendiente de esa sesión).
+ * 'ya-subida' = Supabase ya tiene exactamente esto: no hace falta volver a subirla.
+ */
+export function enqueueSesionCompleta(usuarioId: string, sesion: Sesion, clave: string): ResultadoEncolar {
+  const r = cola.encolarSesion(usuarioId, sesion, clave)
+  if (r === 'encolada') { setStatus('syncing'); vaciarEnSegundoPlano() }
+  return r
+}
+
+/** Encola subir solo los ejercicios que falten en Supabase (nunca borra nada). */
+export function enqueueCompletarSesion(usuarioId: string, sesion: Sesion, clave?: string): ResultadoEncolar {
+  const r = cola.encolarCompletar(usuarioId, sesion, clave)
+  if (r === 'encolada') { setStatus('syncing'); vaciarEnSegundoPlano() }
+  return r
+}
+
+/** true si queda alguna subida pendiente de esa sesión */
+export function hayOpsDeSesion(sesionId: string): boolean {
+  return cola.hayPendientesDeSesion(sesionId)
 }
 
 // ---------------------------------------------------------------------------
 // Bootstrap: reintento periódico + eventos de red
 // ---------------------------------------------------------------------------
 
-setInterval(flushQueue, RETRY_INTERVAL_MS)
+setInterval(vaciarEnSegundoPlano, RETRY_INTERVAL_MS)
 
-window.addEventListener('online',  () => flushQueue())
+window.addEventListener('online',  () => vaciarEnSegundoPlano())
 window.addEventListener('offline', () => setStatus('offline'))
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') vaciarEnSegundoPlano()
+})
 
 // Intentar vaciar la cola de sesiones anteriores al cargar
-if (loadQueue().length > 0) flushQueue()
+if (cola.ops().length > 0) vaciarEnSegundoPlano()

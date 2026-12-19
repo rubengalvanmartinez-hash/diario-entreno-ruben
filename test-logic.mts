@@ -8,6 +8,8 @@ import type { Sesion } from './src/types/models'
 import { calcularVolumenSemanal, lunesDe } from './src/utils/volumenSemanal'
 import { analizarProgresion, evaluarDeload } from './src/utils/progresion'
 import { calcularIntensidadDias, nivelDeScore, crearPesoCorporal, MODELO_INTENSIDAD_VERSION } from './src/utils/intensidad'
+import { decidirSesionActiva, prepararSesionParaCerrar, fusionarHistorial, sesionTieneDatos, sesionTerminada, claveContenidoSesion, HORAS_SESION_ABANDONADA } from './src/utils/cierreSesion'
+import { ColaSync, type OpCola, type OpEjercicio, type OpSesion, type OpCompletar } from './src/services/colaSync'
 
 let fallos = 0
 function check(desc: string, cond: boolean) {
@@ -498,6 +500,140 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   check('intensidad: día sin entreno no aparece en el mapa', !calc(base).has(F))
   check('intensidad: umbrales fijos 30/60/75', nivelDeScore(29) === 1 && nivelDeScore(30) === 2 && nivelDeScore(59) === 2 && nivelDeScore(60) === 3 && nivelDeScore(74) === 3 && nivelDeScore(75) === 4)
 }
+
+// ── Cierre de sesión (v2.7.2): sesión colgada tras cerrar la app en el resumen ──
+const H = 3_600_000
+const serieOk = (n: number) => ({ numero: n, reps: 10 as number | '', pesoKg: 50 as number | '' })
+const serieVacia = (n: number) => ({ numero: n, reps: '' as number | '', pesoKg: '' as number | '' })
+const ejS = (id: string, completado: boolean, series: ReturnType<typeof serieOk>[], saltado = false) =>
+  ({ ejercicioId: id, nombreSnapshot: 'Ej ' + id, completado, saltado, notaSesion: '', series })
+const sesionDe = (id: string, fecha: string, ejercicios: ReturnType<typeof ejS>[]): Sesion =>
+  ({ id, fecha, dia: 1, tipo: 'normal', sincronizado: false, ejercicios })
+
+const terminada = sesionDe('t1', '2026-12-18', [ejS('a', true, [serieOk(1), serieOk(2)]), ejS('b', true, [serieOk(1)])])
+const aMedias   = sesionDe('m1', '2026-12-18', [ejS('a', true, [serieOk(1)]), ejS('b', false, [serieOk(1), serieVacia(2)]), ejS('c', false, [serieVacia(1)])])
+const vacia     = sesionDe('v1', '2026-12-18', [ejS('a', false, [serieVacia(1)]), ejS('b', false, [serieVacia(1)])])
+const ahora = Date.UTC(2026, 11, 19, 9, 0)
+check('terminada = todos completados', sesionTerminada(terminada) && !sesionTerminada(aMedias))
+check('sesión vacía no tiene datos', !sesionTieneDatos(vacia) && sesionTieneDatos(aMedias))
+check('arranque + sesión terminada (app cerrada en el resumen) → cerrar', decidirSesionActiva(terminada, { momento: 'arranque', ahora, ultimaActividad: ahora - 10 * 60_000, hoy: '2026-12-19' }) === 'cerrar')
+check('regreso + terminada hace 10 min (volvió de WhatsApp) → mantener (sigue el resumen)', decidirSesionActiva(terminada, { momento: 'regreso', ahora, ultimaActividad: ahora - 10 * 60_000, hoy: '2026-12-19' }) === 'mantener')
+check(`regreso + terminada hace ${HORAS_SESION_ABANDONADA} h → cerrar`, decidirSesionActiva(terminada, { momento: 'regreso', ahora, ultimaActividad: ahora - HORAS_SESION_ABANDONADA * H, hoy: '2026-12-19' }) === 'cerrar')
+check('a medias, activa hace 20 min → mantener (entrenando)', decidirSesionActiva(aMedias, { momento: 'arranque', ahora, ultimaActividad: ahora - 20 * 60_000, hoy: '2026-12-19' }) === 'mantener')
+check('a medias, abandonada 13 h → cerrar (guardar lo hecho)', decidirSesionActiva(aMedias, { momento: 'arranque', ahora, ultimaActividad: ahora - 13 * H, hoy: '2026-12-19' }) === 'cerrar')
+check('vacía y abandonada → descartar', decidirSesionActiva(vacia, { momento: 'arranque', ahora, ultimaActividad: ahora - 13 * H, hoy: '2026-12-19' }) === 'descartar')
+check('sin registro de actividad (versión anterior): de ayer → cerrar', decidirSesionActiva(aMedias, { momento: 'regreso', ahora, ultimaActividad: null, hoy: '2026-12-19' }) === 'cerrar')
+check('sin registro de actividad: de hoy → mantener', decidirSesionActiva({ ...aMedias, fecha: '2026-12-19' }, { momento: 'regreso', ahora, ultimaActividad: null, hoy: '2026-12-19' }) === 'mantener')
+check('pasada medianoche entrenando (actividad hace 5 min) → mantener', decidirSesionActiva(aMedias, { momento: 'arranque', ahora, ultimaActividad: ahora - 5 * 60_000, hoy: '2026-12-19' }) === 'mantener')
+
+const preparada = prepararSesionParaCerrar(aMedias)
+check('preparar: ejercicio a medias con datos → completado (no se pierde)', preparada.ejercicios[1].completado === true && !preparada.ejercicios[1].saltado)
+check('preparar: ejercicio sin tocar → saltado', preparada.ejercicios[2].completado === true && preparada.ejercicios[2].saltado === true)
+check('preparar: ya completados intactos', preparada.ejercicios[0] === aMedias.ejercicios[0])
+check('preparar: queda pendiente de subir', preparada.sincronizado === false)
+
+const remotaParcial: Sesion = { ...terminada, sincronizado: true, ejercicios: [terminada.ejercicios[0]] }
+const otraRemota: Sesion = { ...terminada, id: 'r2', sincronizado: true }
+const localSync: Sesion = { ...terminada, id: 'ls', sincronizado: true }
+const fus = fusionarHistorial([terminada, localSync], [remotaParcial, otraRemota])
+check('fusión: local pendiente gana a su copia remota a medias', fus.filter((s) => s.id === 't1').length === 1 && fus.find((s) => s.id === 't1')!.ejercicios.length === 2)
+check('fusión: remotas nuevas entran', fus.some((s) => s.id === 'r2'))
+check('fusión: local ya subida que Supabase no tiene → fuera (Supabase manda)', !fus.some((s) => s.id === 'ls'))
+check('fusión: local sincronizada se sustituye por la remota', fusionarHistorial([{ ...terminada, sincronizado: true }], [remotaParcial]).find((s) => s.id === 't1')!.ejercicios.length === 1)
+check('clave de contenido cambia si cambia una serie', claveContenidoSesion(terminada) !== claveContenidoSesion({ ...terminada, ejercicios: [ejS('a', true, [serieOk(1), { numero: 2, reps: 11, pesoKg: 50 }]), terminada.ejercicios[1]] }))
+
+// ── Cola de sincronización (v2.7.2) ──────────────────────────────────────────
+const warnOriginal = console.warn
+console.warn = () => {}
+function crearCola(opts: { falla?: (op: OpCola) => boolean; demoraMs?: number; online?: () => boolean } = {}) {
+  let almacen: unknown[] = []
+  const ejecutadas: string[] = []
+  const subidas: string[] = []
+  let enVuelo = 0
+  let maxEnVuelo = 0
+  const ejecutar = async (op: OpCola) => {
+    enVuelo++; maxEnVuelo = Math.max(maxEnVuelo, enVuelo)
+    await new Promise((r) => setTimeout(r, opts.demoraMs ?? 1))
+    enVuelo--
+    if (opts.falla?.(op)) throw new Error('sin cobertura')
+    ejecutadas.push(op.type + ':' + op.id)
+  }
+  let n = 0
+  const cola = new ColaSync(
+    { leer: () => JSON.parse(JSON.stringify(almacen)), guardar: (ops) => { almacen = JSON.parse(JSON.stringify(ops)) } },
+    { ejercicio: (op: OpEjercicio) => ejecutar(op), sesion: (op: OpSesion) => ejecutar(op), completar: (op: OpCompletar) => ejecutar(op) },
+    { alSubirSesion: (id) => subidas.push(id), online: opts.online, nuevaVersion: () => 'v' + (++n) },
+  )
+  return { cola, ejecutadas, subidas, maxEnVuelo: () => maxEnVuelo, setAlmacen: (a: unknown[]) => { almacen = a } }
+}
+const info = (id: string) => ({ id, fecha: '2026-12-18', dia: 1 as const, gimnasio: undefined })
+const ejDe = (id: string) => ejS(id, true, [serieOk(1)])
+
+{ // Bug viejo: lo encolado mientras se vaciaba la cola se borraba al terminar
+  const t = crearCola({ demoraMs: 20 })
+  t.cola.encolarEjercicio('u1', info('S'), ejDe('a'))
+  const vaciado = t.cola.vaciar()
+  await new Promise((r) => setTimeout(r, 5))
+  t.cola.encolarEjercicio('u1', info('S'), ejDe('b'))   // se guarda otro ejercicio mientras sube el primero
+  await vaciado
+  check('cola: ejercicio guardado durante otra subida NO se pierde', t.ejecutadas.includes('ejercicio:S-b') && t.cola.ops().length === 0)
+  check('cola: nunca dos subidas a la vez', t.maxEnVuelo() === 1)
+}
+{ // Bug viejo: tras 3 fallos la op se descartaba
+  let caido = true
+  const t = crearCola({ falla: () => caido })
+  t.cola.encolarEjercicio('u1', info('S'), ejDe('a'))
+  for (let i = 0; i < 6; i++) await t.cola.vaciar()
+  check('cola: 6 fallos seguidos y la op sigue en la cola', t.cola.ops().length === 1 && t.cola.ops()[0].retries === 6)
+  caido = false
+  await t.cola.vaciar()
+  check('cola: al volver la cobertura se sube', t.ejecutadas.includes('ejercicio:S-a') && t.cola.ops().length === 0)
+}
+{ // Orden por sesión: si falla una op de S, las siguientes de S esperan; las de T no
+  const t = crearCola({ falla: (op) => op.id === 'S-a' })
+  t.cola.encolarEjercicio('u1', info('S'), ejDe('a'))
+  t.cola.encolarEjercicio('u1', info('S'), ejDe('b'))
+  t.cola.encolarEjercicio('u1', info('T'), ejDe('c'))
+  await t.cola.vaciar()
+  check('cola: tras fallar S-a, S-b espera (no se adelanta)', !t.ejecutadas.includes('ejercicio:S-b'))
+  check('cola: otra sesión sigue subiendo', t.ejecutadas.includes('ejercicio:T-c'))
+}
+{ // Subida completa: sustituye lo pendiente de la sesión y marca sincronizada al acabar
+  const t = crearCola()
+  t.cola.encolarEjercicio('u1', info('t1'), ejDe('a'))   // ejercicio de la misma sesión, aún sin subir
+  const r1 = t.cola.encolarSesion('u1', terminada, 'k1')
+  check('cola: subida completa encolada', r1 === 'encolada' && t.cola.ops().length === 1 && t.cola.ops()[0].type === 'sesion')
+  check('cola: misma subida otra vez → ya-en-cola', t.cola.encolarSesion('u1', terminada, 'k1') === 'ya-en-cola')
+  check('cola: completar con subida completa pendiente → cubierta', t.cola.encolarCompletar('u1', terminada) === 'cubierta')
+  await t.cola.vaciar()
+  check('cola: al subirla avisa para marcarla sincronizada', t.subidas.includes('t1'))
+  check('cola: Cerrar sin cambios tras subir en el resumen → ya-subida (no resube)', t.cola.encolarSesion('u1', terminada, 'k1') === 'ya-subida')
+  check('cola: con cambios → se vuelve a subir', t.cola.encolarSesion('u1', terminada, 'k2') === 'encolada')
+}
+{ // Sustituida mientras subía: no se marca sincronizada con datos viejos
+  const t = crearCola({ demoraMs: 20 })
+  t.cola.encolarSesion('u1', terminada, 'k1')
+  const vaciado = t.cola.vaciar()
+  await new Promise((r) => setTimeout(r, 5))
+  t.cola.encolarSesion('u1', terminada, 'k2')
+  await vaciado
+  check('cola: la versión nueva también se sube', t.ejecutadas.filter((e) => e === 'sesion:sesion-t1').length === 2 && t.cola.ops().length === 0)
+  check('cola: solo se marca sincronizada tras la versión final', t.subidas.length === 1)
+}
+{ // Sin conexión: no gasta intentos
+  const t = crearCola({ online: () => false })
+  t.cola.encolarEjercicio('u1', info('S'), ejDe('a'))
+  await t.cola.vaciar()
+  check('cola: offline no intenta ni descarta', t.ejecutadas.length === 0 && t.cola.ops()[0].retries === 0)
+}
+{ // Formato de la cola anterior (sin v ni sesionId) sigue funcionando
+  const t = crearCola()
+  t.setAlmacen([{ id: 'S-a', type: 'ejercicio', usuarioId: 'u1', sesion: { ...terminada, id: 'S' }, ejercicio: ejDe('a'), retries: 2 }, { basura: true }])
+  check('cola: op antigua leída (y basura ignorada)', t.cola.ops().length === 1 && t.cola.ops()[0].sesionId === 'S')
+  await t.cola.vaciar()
+  check('cola: op antigua subida', t.ejecutadas.includes('ejercicio:S-a') && t.cola.ops().length === 0)
+}
+console.warn = warnOriginal
 
 console.log(fallos === 0 ? '\nTODOS LOS TESTS PASAN' : `\n${fallos} TESTS FALLAN`)
 process.exit(fallos === 0 ? 0 : 1)

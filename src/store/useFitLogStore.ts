@@ -18,6 +18,7 @@ import {
   crearSeriesVacias,
   fechaHoy,
 } from '../types/models'
+import { fusionarHistorial, prepararSesionParaCerrar } from '../utils/cierreSesion'
 
 // ---------------------------------------------------------------------------
 // Tipos del store
@@ -88,8 +89,12 @@ export interface FitLogActions {
   irAEjercicio: (indice: number) => void
   /** Sustituye el nombre del ejercicio activo por uno alternativo */
   sustituirEjercicio: (indice: number, nombreNuevo: string) => void
-  /** Cierra la sesión y la mueve al historial */
-  completarSesion: () => void
+  /**
+   * Cierra la sesión y la mueve al historial (pendiente de subir). Devuelve la
+   * sesión archivada. Para cerrar CON subida a Supabase usa cerrarSesionActiva()
+   * de services/cierreSesion.
+   */
+  completarSesion: () => Sesion | null
   /** Descarta la sesión activa sin guardar */
   cancelarSesion: () => void
   /** Marca el ejercicio como saltado (no se sincroniza) y avanza al siguiente */
@@ -395,10 +400,12 @@ export const useFitLogStore = create<FitLogStore>()(
 
       completarSesion() {
         const { sesionActiva, historialSesiones, objetivosPesoEntreno } = get()
-        if (!sesionActiva) return
+        if (!sesionActiva) return null
+        // Lo que tenga datos queda completado; lo no tocado, saltado (cierres automáticos)
+        const final = prepararSesionParaCerrar(sesionActiva)
         // Resetear objetivoPeso para ejercicios que alcanzaron o superaron el objetivo
         const nuevosObjetivosPeso = { ...objetivosPesoEntreno }
-        for (const ej of sesionActiva.ejercicios) {
+        for (const ej of final.ejercicios) {
           if (!ej.completado || ej.saltado) continue
           const nombre = ej.nombreSustituido ?? ej.nombreSnapshot
           const pesoObj = nuevosObjetivosPeso[nombre]
@@ -411,11 +418,13 @@ export const useFitLogStore = create<FitLogStore>()(
           }
         }
         set({
-          historialSesiones: [sesionActiva, ...historialSesiones],
+          // Sin duplicar: el pull pudo traer ya una copia parcial (mismo id) desde Supabase
+          historialSesiones: [final, ...historialSesiones.filter((s) => s.id !== final.id)],
           sesionActiva: null,
           indiceEjercicioActual: 0,
           objetivosPesoEntreno: nuevosObjetivosPeso,
         })
+        return final
       },
 
       cancelarSesion() {
@@ -662,18 +671,14 @@ export const useFitLogStore = create<FitLogStore>()(
       },
 
       importarHistorial(sesiones, registrosPeso) {
-        // MERGE: conservar registros locales pendientes que no estén en el remoto
+        // MERGE: las sesiones locales pendientes de subir mandan sobre su copia remota
         set((s) => {
-          const remoteSessionIds = new Set(sesiones.map((ses) => ses.id))
-          const localPending = s.historialSesiones.filter(
-            (ses) => !ses.sincronizado && !remoteSessionIds.has(ses.id),
-          )
           const remotePesoIds = new Set(registrosPeso.map((r) => r.id))
           const localPesosPending = s.registrosPeso.filter(
             (r) => !r.sincronizado && !remotePesoIds.has(r.id),
           )
           return {
-            historialSesiones: [...localPending, ...sesiones],
+            historialSesiones: fusionarHistorial(s.historialSesiones, sesiones),
             registrosPeso: [...localPesosPending, ...registrosPeso],
           }
         })
@@ -684,13 +689,10 @@ export const useFitLogStore = create<FitLogStore>()(
       },
 
       actualizarHistorialRemoto(sesiones) {
-        // Fusión segura: preserva sesiones locales pendientes que Supabase aún no conoce
+        // Fusión segura: una sesión local pendiente de subir manda sobre su copia remota
+        // (que puede estar a medias); el resto lo decide Supabase
         set((s) => {
-          const remoteIds = new Set(sesiones.map((ses) => ses.id))
-          const localPending = s.historialSesiones.filter(
-            (ses) => !ses.sincronizado && !remoteIds.has(ses.id),
-          )
-          const merged = [...localPending, ...sesiones]
+          const merged = fusionarHistorial(s.historialSesiones, sesiones)
           console.log(`[Store] actualizarHistorialRemoto: local=${s.historialSesiones.length} remoto=${sesiones.length} resultado=${merged.length}`)
           return { historialSesiones: merged }
         })

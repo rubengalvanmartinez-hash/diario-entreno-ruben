@@ -4,6 +4,7 @@ import { ChevronRight, Shuffle, Dumbbell, X, Check } from 'lucide-react'
 import { useShallow } from 'zustand/shallow'
 import { useFitLogStore, selectEjerciciosPorDia } from '../store/useFitLogStore'
 import type { DiaId, Ejercicio } from '../types/models'
+import { cerrarSesionPrevia } from '../services/cierreSesion'
 
 const DIAS: { id: DiaId; label: string }[] = [
   { id: 1, label: 'Día 1' },
@@ -210,6 +211,7 @@ function ParcialModal({ onClose, onStart }: { onClose: () => void; onStart: () =
 
   const handleEmpezar = () => {
     if (seleccionados.size === 0) return
+    cerrarSesionPrevia()   // la sesión a medias que hubiera se guarda, no se pierde
     iniciarSesionParcial([...seleccionados])
     onStart()
   }
@@ -329,6 +331,7 @@ function ExtraModal({ onClose, onStart }: { onClose: () => void; onStart: () => 
   const handleEmpezar = () => {
     const nombreLimpio = nombre.trim()
     if (!nombreLimpio) return
+    cerrarSesionPrevia()   // la sesión a medias que hubiera se guarda, no se pierde
     iniciarSesionExtra(nombreLimpio)
     onStart()
   }
