@@ -7,6 +7,7 @@ import {
 import { useShallow } from 'zustand/shallow'
 import { useFitLogStore } from '../store/useFitLogStore'
 import { getUsuarioActivo, cerrarSesionLocal, sincronizarEjerciciosUsuario, supabase, forzarSincronizacionPendientes, getRubenUUID, cargarDatosUsuario, asegurarUsuarioRuben, setEquivalenciaSync } from '../services/supabase'
+import { flushQueue, hayOpsDeSesion } from '../services/syncQueue'
 import {
   iniciarSesionGoogle,
   cerrarSesionGoogle,
@@ -2086,7 +2087,9 @@ function SeccionSyncPendientes() {
         setMensaje('No hay usuario activo.')
         return
       }
-      const { sesiones, pesos, errores } = await forzarSincronizacionPendientes(uid)
+      // Primero lo que ya está en la cola; luego el resto, sin solaparse con ella
+      await flushQueue()
+      const { sesiones, pesos, errores } = await forzarSincronizacionPendientes(uid, { omitir: hayOpsDeSesion })
       const lineas = []
       if (sesiones > 0) lineas.push(`✅ ${sesiones} sesión${sesiones > 1 ? 'es' : ''} subida${sesiones > 1 ? 's' : ''}`)
       if (pesos   > 0) lineas.push(`✅ ${pesos} registro${pesos > 1 ? 's' : ''} de peso subido${pesos > 1 ? 's' : ''}`)

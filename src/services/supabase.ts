@@ -330,6 +330,31 @@ async function insertarEntrenos(rows: Record<string, unknown>[], origen: string)
   throw error
 }
 
+/** Filas de `entrenos` de un ejercicio (una por serie). Vacío si está saltado o sin datos reales. */
+function filasDeEjercicio(
+  usuarioId: string,
+  sesion: Pick<Sesion, 'id' | 'fecha' | 'dia' | 'gimnasio'>,
+  ej: SesionEjercicio,
+): Record<string, unknown>[] {
+  // No subir ejercicios saltados ni guardados sin ningún dato real (series vacías):
+  // generaban filas con reps/peso null que ensuciaban el "último entreno"
+  if (ej.saltado || !ej.series.some(serieConDatos)) return []
+  return ej.series.map((serie) => ({
+    usuario_id: usuarioId,
+    sesion_id: sesion.id,
+    fecha: sesion.fecha,
+    dia: String(sesion.dia),
+    ejercicio: ej.nombreSustituido ?? ej.nombreSnapshot,
+    serie: serie.numero,
+    reps: serie.reps !== '' ? serie.reps : null,
+    peso_kg: serie.pesoKg !== '' ? serie.pesoKg : null,
+    etiqueta: serie.etiqueta ?? null,
+    nota: ej.notaSesion || null,
+    ayuda_fede: ej.ayudaFede ?? false,
+    gimnasio: sesion.gimnasio ?? null,
+  }))
+}
+
 export async function sincronizarEntrenoSupabase(
   usuarioId: string,
   sesion: Sesion,
@@ -341,36 +366,20 @@ export async function sincronizarEntrenoSupabase(
     .eq('usuario_id', usuarioId)
     .eq('sesion_id', sesion.id)
   if (errDel) {
+    // Sin el DELETE, el INSERT duplicaría filas: fallar y que la cola lo reintente entero
     console.error('[Supabase] sincronizarEntrenoSupabase DELETE:', errDel)
-    // Continuar de todas formas — el INSERT podría seguir funcionando
+    throw errDel
   }
 
-  // No subir ejercicios saltados ni guardados sin ningún dato real (series vacías):
-  // generaban filas con reps/peso null que ensuciaban el "último entreno"
   const rows = sesion.ejercicios
-    .filter((ej) => ej.completado && !ej.saltado && ej.series.some(serieConDatos))
-    .flatMap((ej) =>
-    ej.series.map((serie) => ({
-      usuario_id: usuarioId,
-      sesion_id: sesion.id,
-      fecha: sesion.fecha,
-      dia: String(sesion.dia),
-      ejercicio: ej.nombreSustituido ?? ej.nombreSnapshot,
-      serie: serie.numero,
-      reps: serie.reps !== '' ? serie.reps : null,
-      peso_kg: serie.pesoKg !== '' ? serie.pesoKg : null,
-      etiqueta: serie.etiqueta ?? null,
-      nota: ej.notaSesion || null,
-      ayuda_fede: ej.ayudaFede ?? false,
-      gimnasio: sesion.gimnasio ?? null,
-    })),
-  )
+    .filter((ej) => ej.completado)
+    .flatMap((ej) => filasDeEjercicio(usuarioId, sesion, ej))
   if (rows.length === 0) return
   await insertarEntrenos(rows, 'sincronizarEntrenoSupabase')
 }
 
 /**
- * Sincroniza un único ejercicio al pulsar "Guardar y siguiente" (fire-and-forget).
+ * Sincroniza un único ejercicio al pulsar "Guardar y siguiente" (vía cola).
  * Idempotente: borra filas previas del ejercicio en esa sesión antes de insertar.
  */
 export async function sincronizarEjercicioSupabase(
@@ -380,32 +389,46 @@ export async function sincronizarEjercicioSupabase(
 ): Promise<void> {
   const nombreEj = ejercicio.nombreSustituido ?? ejercicio.nombreSnapshot
 
-  await supabase
+  const { error: errDel } = await supabase
     .from('entrenos')
     .delete()
     .eq('usuario_id', usuarioId)
     .eq('sesion_id', sesion.id)
     .eq('ejercicio', nombreEj)
+  if (errDel) {
+    console.error('[Supabase] sincronizarEjercicioSupabase DELETE:', errDel)
+    throw errDel
+  }
 
-  // No subir el ejercicio si está saltado o no tiene ningún dato real
   // (el DELETE previo ya limpia filas antiguas de este ejercicio en la sesión)
-  const sinDatos = ejercicio.saltado || !ejercicio.series.some(serieConDatos)
-  const rows = sinDatos ? [] : ejercicio.series.map((serie) => ({
-    usuario_id: usuarioId,
-    sesion_id: sesion.id,
-    fecha: sesion.fecha,
-    dia: String(sesion.dia),
-    ejercicio: nombreEj,
-    serie: serie.numero,
-    reps: serie.reps !== '' ? serie.reps : null,
-    peso_kg: serie.pesoKg !== '' ? serie.pesoKg : null,
-    etiqueta: serie.etiqueta ?? null,
-    nota: ejercicio.notaSesion || null,
-    ayuda_fede: ejercicio.ayudaFede ?? false,
-    gimnasio: sesion.gimnasio ?? null,
-  }))
+  const rows = filasDeEjercicio(usuarioId, sesion, ejercicio)
   if (rows.length === 0) return
   await insertarEntrenos(rows, 'sincronizarEjercicioSupabase')
+}
+
+/**
+ * Sube SOLO los ejercicios de la sesión que aún no estén en Supabase; nunca borra.
+ * Para sesiones cerradas automáticamente (la app se cerró en el resumen, o una
+ * sesión olvidada): rellena lo que no llegó a subirse sin pisar lo que ya está
+ * (p. ej. lo que subió completo otro móvil).
+ */
+export async function completarSesionSupabase(
+  usuarioId: string,
+  sesion: Sesion,
+): Promise<void> {
+  const { data, error } = await supabase
+    .from('entrenos')
+    .select('ejercicio')
+    .eq('usuario_id', usuarioId)
+    .eq('sesion_id', sesion.id)
+  if (error) throw error
+  const yaSubidos = new Set((data ?? []).map((r) => String((r as { ejercicio: unknown }).ejercicio)))
+  const rows = sesion.ejercicios
+    .filter((ej) => ej.completado && !yaSubidos.has(ej.nombreSustituido ?? ej.nombreSnapshot))
+    .flatMap((ej) => filasDeEjercicio(usuarioId, sesion, ej))
+  if (rows.length === 0) return
+  console.log(`[Supabase] completarSesionSupabase: ${sesion.id.slice(0, 6)} +${rows.length} filas que faltaban`)
+  await insertarEntrenos(rows, 'completarSesionSupabase')
 }
 
 // ---------------------------------------------------------------------------
@@ -671,12 +694,17 @@ export interface ResultadoSync {
 /**
  * Sube a Supabase todas las sesiones y pesos con sincronizado=false.
  * Tras cada subida exitosa marca el registro como sincronizado en el store.
+ * `omitir`: sesiones que ya tiene en marcha la cola de sincronización (las sube ella;
+ * subirlas también aquí a la vez podría duplicar filas).
  */
 export async function forzarSincronizacionPendientes(
   usuarioId: string,
+  opciones: { omitir?: (sesionId: string) => boolean } = {},
 ): Promise<ResultadoSync> {
   const store = useFitLogStore.getState()
-  const sesionesPendientes = store.historialSesiones.filter((s) => !s.sincronizado)
+  const sesionesPendientes = store.historialSesiones.filter(
+    (s) => !s.sincronizado && !opciones.omitir?.(s.id),
+  )
   const pesosPendientes    = store.registrosPeso.filter((r) => !r.sincronizado)
 
   let sesiones = 0

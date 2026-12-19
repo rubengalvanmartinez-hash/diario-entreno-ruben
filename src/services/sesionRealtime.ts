@@ -24,6 +24,7 @@ import { useEffect, useState } from 'react'
 import { supabase, getIdActivo, getUsuarioActivo } from './supabase'
 import { useFitLogStore } from '../store/useFitLogStore'
 import { pullHistorialInvitado } from '../hooks/useSupabaseSync'
+import { sesionCerradaEn } from './sesionesCerradas'
 import type { Sesion, SesionEjercicio, Serie, EtiquetaSerie } from '../types/models'
 
 // ── Tipos ─────────────────────────────────────────────────────────────────────
@@ -339,6 +340,18 @@ function aplicarRemoto(sobre: Sobre): void {
       }
       case 'snapshot': {
         const remota = op.sesion
+        // Copia vieja de una sesión que ESTE móvil ya cerró (el otro no recibió el
+        // "fin", p. ej. estaba en segundo plano): no resucitarla aquí como "Sesión en
+        // curso" y avisar al otro de que terminó para que cierre la suya
+        if (local?.id !== remota.id) {
+          const cerradaEn = sesionCerradaEn(remota.id)
+          if (cerradaEn !== null && sobre.mod <= cerradaEn) {
+            console.debug('[Realtime] snapshot de sesión ya cerrada ignorado', remota.id.slice(0, 6))
+            aplicandoRemoto = false
+            enviar({ t: 'fin', sesionId: remota.id }, remota.id)
+            return
+          }
+        }
         const solicitado = op.completo && Date.now() < esperandoEstadoHasta
         if (!local) {
           st.reemplazarSesionActiva(remota)

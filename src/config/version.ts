@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.7.1'
+export const APP_VERSION = '2.7.2'
 
 export type TipoCambio = 'mayor' | 'media' | 'menor'
 
@@ -10,6 +10,21 @@ export interface EntradaChangelog {
 }
 
 export const CHANGELOG: EntradaChangelog[] = [
+  {
+    version: '2.7.2',
+    fecha: '19/12/2026',
+    tipo: 'media',
+    cambios: [
+      'BUG: al terminar el entreno y cerrar la app desde el resumen, al día siguiente salía "Sesión en curso" y a veces faltaban las series (no salían como último entreno)',
+      'Causa: la pantalla "Sesión completada" se mostraba con la sesión todavía abierta; solo se archivaba y se subía entera al pulsar "Cerrar". Si se cerraba la app ahí, quedaba colgada y, al empezar otra rutina, se descartaba sin pasar al historial',
+      'Causa 2: la cola de subida perdía los ejercicios guardados mientras otra subida estaba en marcha y, tras 3 fallos seguidos (≈1 min sin cobertura en el gimnasio), los descartaba',
+      'Causa 3: al pulsar "Cerrar" la sesión se marcaba como subida ANTES de subirla; si el refresco automático llegaba en medio, desaparecía del historial',
+      'Fix: al llegar al resumen la sesión se sube YA entera; al abrir la app, la que quedó abierta en el resumen (u olvidada más de 4 h) se archiva sola; empezar otra rutina guarda antes la que estuviera a medias',
+      'Fix: la cola de subida ya no pierde nada (reintenta hasta que llega, de una en una y en orden) y las sesiones pendientes de versiones anteriores se vuelven a subir solas',
+      'Fix: una sesión pendiente de subir manda sobre su copia a medias de Supabase, y otro móvil ya no puede "resucitar" una sesión terminada como sesión en curso',
+      'El resumen y el "último entreno" ya no se comparan con la propia sesión de hoy',
+    ],
+  },
   {
     version: '2.7.1',
     fecha: '26/11/2026',

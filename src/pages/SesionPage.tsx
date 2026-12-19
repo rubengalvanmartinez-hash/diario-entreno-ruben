@@ -9,11 +9,10 @@ import { serieConDatos, GIMNASIOS, type DiaId, type SesionEjercicio, type Serie,
 import { useHistorialRef } from '../hooks/useHistorialRef'
 import { factorEquivalencia, tieneEquivalencia, aGimnasio, redondearPeso, factorDesdePareja, sesionAReferencia } from '../utils/equivalencias'
 import { setEquivalenciaSync } from '../services/supabase'
-import { getUsuarioActivo, sincronizarEntrenoSupabase, getRubenUUID, getPerfilVisto, getIdActivo, type UsuarioActivo } from '../services/supabase'
-import { pullHistorialInvitado } from '../hooks/useSupabaseSync'
+import { getUsuarioActivo, getIdActivo, type UsuarioActivo } from '../services/supabase'
 import { normalizarNombre, nombreCanonico, matchesEjercicio } from '../utils/normalizar'
-import { sincronizarSesion } from '../services/googleSheets'
 import { enqueueEjercicio, subscribeSyncStatus, type SyncStatus } from '../services/syncQueue'
+import { cerrarSesionActiva, cerrarSesionPrevia, guardarSesionEnCurso, recienArchivadaAlArrancar } from '../services/cierreSesion'
 import { conectarSesionRealtime, emitirOp, suscribirOpsRemotas, useEstadoRealtime } from '../services/sesionRealtime'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -222,7 +221,6 @@ export default function SesionPage() {
   const irAEjercicio       = useFitLogStore((s) => s.irAEjercicio)
   const guardarEjercicio   = useFitLogStore((s) => s.guardarEjercicio)
   const saltarEjercicio    = useFitLogStore((s) => s.saltarEjercicio)
-  const completarSesion    = useFitLogStore((s) => s.completarSesion)
   const cancelarSesion     = useFitLogStore((s) => s.cancelarSesion)
   const agregarEjercicioASesion = useFitLogStore((s) => s.agregarEjercicioASesion)
   const quitarEjercicioDeSesion = useFitLogStore((s) => s.quitarEjercicioDeSesion)
@@ -257,6 +255,13 @@ export default function SesionPage() {
       return
     }
     if (!sesionActiva || sesionActiva.dia !== dia) {
+      // La app se reabrió aquí y el arranque acaba de archivar esta sesión: a Inicio
+      if (!sesionActiva && recienArchivadaAlArrancar(dia)) {
+        navigate('/', { replace: true })
+        return
+      }
+      // Si había otra sesión a medias, se guarda antes (antes se perdía sin avisar)
+      cerrarSesionPrevia()
       iniciarSesion(dia)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -276,6 +281,13 @@ export default function SesionPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sesionActiva])
 
+  // El resumen compara con entrenos ANTERIORES: el pull pudo meter en el historial
+  // una copia de esta misma sesión (sus ejercicios ya subidos) y se comparaba consigo misma
+  const historialPrevioResumen = useMemo(
+    () => (sesionCapturada ? historialSesiones.filter((s) => s.id !== sesionCapturada.id) : historialSesiones),
+    [historialSesiones, sesionCapturada],
+  )
+
   if (!dia) return <ErrorPage mensaje="Día inválido" />
   if (!sesionActiva) return <LoadingPage />
 
@@ -285,6 +297,8 @@ export default function SesionPage() {
     const state = useFitLogStore.getState()
     const sesionActualizada = state.sesionActiva
     if (sesionActualizada) {
+      // Subirla YA entera: si se cierra la app en el resumen, los datos están a salvo
+      guardarSesionEnCurso()
       setSesionCapturada(sesionActualizada)
       // Detectar si algún ejercicio superó su objetivo de peso
       const superado = sesionActualizada.ejercicios.some((ej) => {
@@ -330,47 +344,22 @@ export default function SesionPage() {
 
   const handleFinalizar = () => {
     saliendoRef.current = true
-    completarSesion()
+    // Pasa al historial y encola la subida completa (se reintenta sola hasta que llega).
+    // Ya NO se marca como sincronizada antes de subirla: si el pull llegaba en medio
+    // y Supabase aún no la tenía, la sesión desaparecía del historial.
+    // Si ya se cerró sola (p. ej. al volver a la app horas después), no hace nada.
+    cerrarSesionActiva('usuario')
     navigate('/', { replace: true })
+  }
 
-    const usuario = getUsuarioActivo()
-    if (!usuario || !sesionCapturada) return
-    const sesionId = sesionCapturada.id
-
-    // Optimistic: marcar como sincronizado antes de confirmar con Supabase
-    useFitLogStore.getState().marcarSesionSincronizada(sesionId)
-
-    // Sync en background — revertir si falla
-    const doSync = async () => {
-      const uid = getIdActivo()
-      const perfilVisto = getPerfilVisto()
-      try {
-        if (usuario.esRuben && !perfilVisto) {
-          const rubenUUID = getRubenUUID()
-          const { googleConfig, isAuthenticated } = useFitLogStore.getState()
-          const sheetsPromise =
-            isAuthenticated && googleConfig.spreadsheetId
-              ? sincronizarSesion(googleConfig.accessToken, googleConfig.spreadsheetId, sesionCapturada)
-              : Promise.resolve()
-          const results = await Promise.allSettled([
-            sincronizarEntrenoSupabase(rubenUUID, sesionCapturada),
-            sheetsPromise,
-          ])
-          if (results[0].status === 'rejected') {
-            useFitLogStore.getState().desmarcarSesionSincronizada(sesionId)
-          }
-        } else {
-          // Invitado o admin viendo perfil: sync a Supabase con el ID activo
-          const syncId = uid ?? usuario.id
-          await sincronizarEntrenoSupabase(syncId, sesionCapturada)
-          // Pull solo si es invitado propio (no admin viendo perfil ajeno)
-          if (!perfilVisto) await pullHistorialInvitado()
-        }
-      } catch {
-        useFitLogStore.getState().desmarcarSesionSincronizada(sesionId)
-      }
+  const handleSeguirEditando = () => {
+    // Si mientras tanto se cerró (el otro móvil pulsó Cerrar, o cierre automático), no hay qué editar
+    if (!useFitLogStore.getState().sesionActiva) {
+      saliendoRef.current = true
+      navigate('/', { replace: true })
+      return
     }
-    doSync()
+    setShowCompletado(false)
   }
 
   const handleCancelarConfirmado = () => {
@@ -472,11 +461,11 @@ export default function SesionPage() {
       {showCompletado && sesionCapturada && (
         <ResumenSesion
           sesion={sesionCapturada}
-          historialPrevio={historialSesiones}
+          historialPrevio={historialPrevioResumen}
           diaNombre={DIA_NOMBRE[String(dia)] ?? 'Sesión'}
           hayObjetivoSuperado={hayObjetivoSuperado}
           onFinalizar={handleFinalizar}
-          onSeguir={() => setShowCompletado(false)}
+          onSeguir={handleSeguirEditando}
         />
       )}
 
@@ -545,11 +534,15 @@ function EjercicioCard({
     (s) => s.ejercicios.find((e) => e.id === ejercicio.ejercicioId)?.notasFijas ?? '',
   )
 
+  // Id de la sesión en curso: su copia parcial (traída por el pull) no es un entreno anterior
+  const sesionEnCursoId = useFitLogStore((s) => s.sesionActiva?.id)
+
   // Último y penúltimo registro de este ejercicio (para comparación histórica)
   const { ultimoEntreno, penultimoEntreno, refMaxET } = useMemo(() => {
     const ordenado = [...historialSesiones].sort((a, b) => b.fecha.localeCompare(a.fecha))
     const encontrados: { fecha: string; series: Serie[]; ayudaFede: boolean }[] = []
     for (const sesion of ordenado) {
+      if (sesion.id === sesionEnCursoId) continue
       const ej = sesion.ejercicios.find(
         (e) => matchesEjercicio(e, ejercicio.ejercicioId, nombre) && e.completado && !e.saltado,
       )
@@ -571,7 +564,7 @@ function EjercicioCard({
       /** Máximo del último entreno en kg Entrena-T (referencia) */
       refMaxET: encontrados[0] ? (pesoMax(encontrados[0].series) ?? null) : null,
     }
-  }, [historialSesiones, ejercicio.ejercicioId, nombre, factor])
+  }, [historialSesiones, ejercicio.ejercicioId, nombre, factor, sesionEnCursoId])
 
   const [series,   setSeries]   = useState<Serie[]>(() => ejercicio.series.map((s) => ({ ...s })))
   const [pesosRaw, setPesosRaw] = useState<string[]>(() =>

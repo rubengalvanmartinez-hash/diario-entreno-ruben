@@ -13,6 +13,7 @@ import LoginPage           from './pages/LoginPage'
 import AdminUsuariosPage   from './pages/AdminUsuariosPage'
 import DebugSupabasePage   from './pages/DebugSupabasePage'
 import { getUsuarioActivo, RUBEN_UUID } from './services/supabase'
+import { iniciarCierreSeguro } from './services/cierreSesion'
 
 // ---------------------------------------------------------------------------
 // CORRECCIÓN UUID RUBÉN — corre antes de cualquier hidratación del store.
@@ -62,6 +63,14 @@ import { getUsuarioActivo, RUBEN_UUID } from './services/supabase'
     console.error('[Rescate] Error al rescatar datos de Rubén:', e)
   }
 })()
+
+// ---------------------------------------------------------------------------
+// CIERRE SEGURO DE SESIONES (v2.7.2) — antes de pintar nada. Si la app se cerró
+// en "Sesión completada" (o quedó una sesión olvidada), se archiva en el historial
+// y se sube a Supabase; así no aparece al día siguiente como "Sesión en curso".
+// ---------------------------------------------------------------------------
+
+iniciarCierreSeguro()
 
 // ---------------------------------------------------------------------------
 // Guarda de rutas privadas
