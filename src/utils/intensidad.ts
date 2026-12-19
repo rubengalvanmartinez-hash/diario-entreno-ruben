@@ -68,6 +68,21 @@ export function nivelDeScore(score: number): NivelIntensidad {
   return score >= 75 ? 4 : score >= 60 ? 3 : score >= 30 ? 2 : 1
 }
 
+// ── Tonos del mapa ───────────────────────────────────────────────────────────
+// 8 tonos, 2 por nivel: cada nivel se parte en su mitad baja y su mitad alta.
+// Los cortes de índice impar (30, 60, 75) son los umbrales de nivel, así que
+// el tono siempre cae dentro de su nivel: nivel = floor(tono / 2) + 1.
+
+export type TonoIntensidad = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
+
+export const CORTES_TONO = [15, 30, 45, 60, 68, 75, 88] as const
+
+export function tonoDeScore(score: number): TonoIntensidad {
+  let t = 0
+  for (const c of CORTES_TONO) if (score >= c) t++
+  return t as TonoIntensidad
+}
+
 // ── Resultado ────────────────────────────────────────────────────────────────
 
 export interface ComponenteIntensidad {
