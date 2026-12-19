@@ -254,7 +254,7 @@ function AccionesHome() {
       <ActionCard
         icon={<CalendarDays size={28} />}
         title="Historial de entrenos"
-        subtitle="Calendario e informe de cada día"
+        subtitle="Mapa de intensidad e informe de cada día"
         color="green"
         onClick={() => navigate('/historial')}
       />
