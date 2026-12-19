@@ -11,8 +11,10 @@ import {
   crearPesoCorporal,
   NIVELES_INTENSIDAD,
   nivelDeScore,
+  tonoDeScore,
   type IntensidadDia,
   type NivelIntensidad,
+  type TonoIntensidad,
 } from '../utils/intensidad'
 import { nombreCanonico } from '../utils/normalizar'
 
@@ -66,20 +68,29 @@ const RANGOS: { id: Rango; label: string; meses: number }[] = [
 const MESES_DE: Record<Rango, number> = { '1m': 1, '3m': 3, '6m': 6, '1a': 12 }
 
 // ── Colores de intensidad ─────────────────────────────────────────────────────
-// Rampa ordinal de UN solo tono (naranja), validada sobre el fondo oscuro
-// (#18181b): luminosidad monótona con escalones parecidos (contraste con el
-// fondo 2,4 → 4,8 → 7,8 → 13,1, para que Suave y Moderado se distingan en las
-// celdas pequeñas de la vista anual) y el nivel más bajo a ≥ 2:1 del fondo
-// para que "suave" no se confunda con "sin entreno". Texto blanco sobre los
-// dos oscuros y zinc-950 sobre los claros (elegido por APCA).
+// De CLARO (suave) a OSCURO (muy intenso), 8 tonos (2 por nivel, ver
+// tonoDeScore). Rampa OKLCH de un solo tono que va de crema a rojo (39° de
+// giro), con la luminosidad equiespaciada (ΔL ≈ 0,066 entre tonos vecinos,
+// ≥ 0,06 para que se distingan en las celdas pequeñas de la vista anual). El
+// más oscuro queda a 2,5:1 del fondo de la tarjeta (#18181b) y es muy
+// saturado, para que "muy intenso" no se confunda con "sin entreno" (gris).
+// Texto zinc-950 sobre los 4 claros y blanco sobre los 4 oscuros (por APCA).
 
-const COLOR_NIVEL: Record<NivelIntensidad, { bg: string; text: string }> = {
-  1: { bg: 'bg-[#9a3412]', text: 'text-white' },
-  2: { bg: 'bg-[#e2580f]', text: 'text-white' },
-  3: { bg: 'bg-[#fb923c]', text: 'text-zinc-950' },
-  4: { bg: 'bg-[#fed7aa]', text: 'text-zinc-950' },
+const COLOR_TONO: Record<TonoIntensidad, { bg: string; text: string }> = {
+  0: { bg: 'bg-[#fee7cc]', text: 'text-zinc-950' },
+  1: { bg: 'bg-[#ffca96]', text: 'text-zinc-950' },
+  2: { bg: 'bg-[#ffab60]', text: 'text-zinc-950' },
+  3: { bg: 'bg-[#ff8710]', text: 'text-zinc-950' },
+  4: { bg: 'bg-[#ea6f07]', text: 'text-white' },
+  5: { bg: 'bg-[#d55704]', text: 'text-white' },
+  6: { bg: 'bg-[#c03d01]', text: 'text-white' },
+  7: { bg: 'bg-[#aa2202]', text: 'text-white' },
 }
+const TONOS: TonoIntensidad[] = [0, 1, 2, 3, 4, 5, 6, 7]
 const NIVELES: NivelIntensidad[] = [1, 2, 3, 4]
+/** Los 2 tonos de cada nivel (bajo, alto) */
+const tonosDeNivel = (nv: NivelIntensidad): [TonoIntensidad, TonoIntensidad] =>
+  [((nv - 1) * 2) as TonoIntensidad, ((nv - 1) * 2 + 1) as TonoIntensidad]
 const CL_VACIO   = 'bg-zinc-800/60 text-zinc-500'
 const CL_FUTURO  = 'bg-zinc-950/40 text-zinc-800'
 /** Sesión registrada pero sin series con datos: no se puede evaluar */
@@ -88,7 +99,7 @@ const CL_SINDATO = 'bg-zinc-700 text-zinc-300'
 function claseDia(info: IntensidadDia | undefined, futuro: boolean): string {
   if (!info) return futuro ? CL_FUTURO : CL_VACIO
   if (info.nivel === null) return CL_SINDATO
-  const c = COLOR_NIVEL[info.nivel]
+  const c = COLOR_TONO[tonoDeScore(info.score)]
   return `${c.bg} ${c.text}`
 }
 
@@ -169,6 +180,7 @@ export default function HistorialPage() {
     const hastaIdx = meses[meses.length - 1] + 1
     const hasta = `${anioDe(hastaIdx)}-${String(mesDe(hastaIdx) + 1).padStart(2, '0')}-01`
     const porNivel: Record<NivelIntensidad, number> = { 1: 0, 2: 0, 3: 0, 4: 0 }
+    const porTono: Record<TonoIntensidad, number> = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 }
     let dias = 0, sesiones = 0, sinDatos = 0, suma = 0, evaluados = 0
     for (const [fecha, info] of intensidad) {
       if (fecha < desde || fecha >= hasta) continue
@@ -176,11 +188,12 @@ export default function HistorialPage() {
       sesiones += info.sesiones
       if (info.nivel === null) { sinDatos++; continue }
       porNivel[info.nivel]++
+      porTono[tonoDeScore(info.score)]++
       suma += info.score
       evaluados++
     }
     const media = evaluados > 0 ? Math.round(suma / evaluados) : null
-    return { dias, sesiones, sinDatos, porNivel, evaluados, media }
+    return { dias, sesiones, sinDatos, porNivel, porTono, evaluados, media }
   }, [intensidad, meses])
 
   const sesionesDia = diaSel ? (porFecha.get(diaSel) ?? []) : []
@@ -511,18 +524,18 @@ function MesMini({
 // ── Reparto por nivel (hace también de leyenda) ──────────────────────────────
 
 function Reparto({ stats }: {
-  stats: { evaluados: number; sinDatos: number; porNivel: Record<NivelIntensidad, number> }
+  stats: { evaluados: number; sinDatos: number; porNivel: Record<NivelIntensidad, number>; porTono: Record<TonoIntensidad, number> }
 }) {
   const total = stats.evaluados
   return (
     <div className="mt-4 flex flex-col gap-2">
       {total > 0 && (
         <div className="flex h-2.5 w-full gap-[2px] rounded-full overflow-hidden" aria-hidden>
-          {NIVELES.filter((nv) => stats.porNivel[nv] > 0).map((nv) => (
+          {TONOS.filter((t) => stats.porTono[t] > 0).map((t) => (
             <span
-              key={nv}
-              className={COLOR_NIVEL[nv].bg}
-              style={{ width: `${(stats.porNivel[nv] / total) * 100}%` }}
+              key={t}
+              className={COLOR_TONO[t].bg}
+              style={{ width: `${(stats.porTono[t] / total) * 100}%` }}
             />
           ))}
         </div>
@@ -530,12 +543,21 @@ function Reparto({ stats }: {
       <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-zinc-400">
         {NIVELES.map((nv) => (
           <li key={nv} className="flex items-center gap-1.5">
-            <span className={['size-2.5 rounded-sm shrink-0', COLOR_NIVEL[nv].bg].join(' ')} />
+            <span className="flex shrink-0 gap-px" aria-hidden>
+              {tonosDeNivel(nv).map((t) => <span key={t} className={['h-2.5 w-2 first:rounded-l-sm last:rounded-r-sm', COLOR_TONO[t].bg].join(' ')} />)}
+            </span>
             <span className="truncate">{NIVELES_INTENSIDAD[nv].nombre}</span>
             <span className="ml-auto tabular-nums font-semibold text-zinc-300">{stats.porNivel[nv]}</span>
           </li>
         ))}
       </ul>
+      <div className="flex items-center gap-1.5 text-[10px] text-zinc-500">
+        <span>Menos intenso</span>
+        <span className="flex gap-[2px]" aria-hidden>
+          {TONOS.map((t) => <span key={t} className={['size-2.5 rounded-sm', COLOR_TONO[t].bg].join(' ')} />)}
+        </span>
+        <span>Más intenso</span>
+      </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-500">
         <span className="flex items-center gap-1"><span className="size-2.5 rounded-sm bg-zinc-800" /> sin entreno</span>
         {stats.sinDatos > 0 && (
@@ -563,7 +585,7 @@ function DetalleIntensidad({ fecha, info }: { fecha: string; info: IntensidadDia
     )
   }
   const nv = NIVELES_INTENSIDAD[info.nivel]
-  const c = COLOR_NIVEL[info.nivel]
+  const c = COLOR_TONO[tonoDeScore(info.score)]
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3 flex flex-col gap-3">
       <div className="flex items-center gap-3">

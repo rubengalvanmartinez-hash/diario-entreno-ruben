@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.8.0'
+export const APP_VERSION = '2.8.1'
 
 export type TipoCambio = 'mayor' | 'media' | 'menor'
 
@@ -10,6 +10,17 @@ export interface EntradaChangelog {
 }
 
 export const CHANGELOG: EntradaChangelog[] = [
+  {
+    version: '2.8.1',
+    fecha: '19/12/2026',
+    tipo: 'menor',
+    cambios: [
+      'Mapa de intensidad más claro de leer: ahora va de CLARO (suave) a OSCURO (muy intenso), como se espera de un mapa de calor; antes era al revés y el tono más claro, que era el más intenso, parecía flojo',
+      '8 tonos en vez de 4, de crema a rojo oscuro: cada nivel (Suave, Moderado, Intenso, Muy intenso) tiene 2 tonos, su mitad baja y su mitad alta, así se ve la diferencia entre un día justo en el límite y uno claramente dentro del nivel',
+      'Leyenda nueva "Menos intenso → Más intenso" con los 8 tonos, y la barra de reparto también por tono',
+      'Los tonos están validados para el fondo oscuro: se distinguen entre sí en las celdas pequeñas de la vista anual y el más oscuro no se confunde con "sin entreno"',
+    ],
+  },
   {
     version: '2.8.0',
     fecha: '19/12/2026',

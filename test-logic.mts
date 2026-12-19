@@ -7,7 +7,7 @@ import { factorEquivalencia, tieneEquivalencia, aReferencia, aGimnasio, factorDe
 import type { Sesion } from './src/types/models'
 import { calcularVolumenSemanal, lunesDe } from './src/utils/volumenSemanal'
 import { analizarProgresion, evaluarDeload } from './src/utils/progresion'
-import { calcularIntensidadDias, nivelDeScore, crearPesoCorporal, MODELO_INTENSIDAD_VERSION } from './src/utils/intensidad'
+import { calcularIntensidadDias, nivelDeScore, tonoDeScore, CORTES_TONO, crearPesoCorporal, MODELO_INTENSIDAD_VERSION } from './src/utils/intensidad'
 import { decidirSesionActiva, prepararSesionParaCerrar, fusionarHistorial, sesionTieneDatos, sesionTerminada, claveContenidoSesion, HORAS_SESION_ABANDONADA } from './src/utils/cierreSesion'
 import { ColaSync, type OpCola, type OpEjercicio, type OpSesion, type OpCompletar } from './src/services/colaSync'
 
@@ -499,6 +499,14 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   check('intensidad: sesión sin series con datos → nivel null', dia([...base, sesI(F, 1, [ejI('Remo', [['', ''], ['', '']])])]).nivel === null)
   check('intensidad: día sin entreno no aparece en el mapa', !calc(base).has(F))
   check('intensidad: umbrales fijos 30/60/75', nivelDeScore(29) === 1 && nivelDeScore(30) === 2 && nivelDeScore(59) === 2 && nivelDeScore(60) === 3 && nivelDeScore(74) === 3 && nivelDeScore(75) === 4)
+
+  // Tonos del mapa: 8, de claro (0) a oscuro (7), 2 por nivel y siempre dentro de su nivel
+  const scores = Array.from({ length: 101 }, (_, i) => i)
+  const tonos = scores.map(tonoDeScore)
+  check('tono: de 0 a 7 y no baja nunca al subir el score', tonos[0] === 0 && tonos[100] === 7 && tonos.every((t, i) => i === 0 || t >= tonos[i - 1]))
+  check('tono: los 8 tonos se usan', new Set(tonos).size === 8)
+  check('tono: cae dentro de su nivel (nivel = tono/2 + 1)', scores.every((x) => Math.floor(tonoDeScore(x) / 2) + 1 === nivelDeScore(x)))
+  check('tono: cortes 15/30/45/60/68/75/88', CORTES_TONO.join('/') === '15/30/45/60/68/75/88' && tonoDeScore(14) === 0 && tonoDeScore(15) === 1 && tonoDeScore(67) === 4 && tonoDeScore(68) === 5 && tonoDeScore(87) === 6 && tonoDeScore(88) === 7)
 }
 
 // ── Cierre de sesión (v2.7.2): sesión colgada tras cerrar la app en el resumen ──
