@@ -558,6 +558,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
 {
   check('tipoPeso: Dominadas → lastre (también "DOMINADAS " y "Dominada")', tipoPeso('Dominadas') === 'lastre' && tipoPeso('DOMINADAS ') === 'lastre' && tipoPeso('Dominada') === 'lastre')
   check('tipoPeso: "Dominadas asistidas" / "Dominada con asistencia" → asistencia', tipoPeso('Dominadas asistidas') === 'asistencia' && tipoPeso('Dominada con asistencia') === 'asistencia')
+  check('tipoPeso: "Dominadas sin asistencia" / "(sin ayuda)" → lastre, no asistencia', tipoPeso('Dominadas sin asistencia') === 'lastre' && tipoPeso('Dominadas (sin asistencia)') === 'lastre' && tipoPeso('Dominadas sin ayuda') === 'lastre' && tipoPeso('Dominadas sin asistir') === 'lastre')
   check('tipoPeso: el resto → carga', tipoPeso('Jalón al pecho') === 'carga' && tipoPeso('Press de pecho') === 'carga')
   check('cargaEfectiva: lastre suma, asistencia resta, carga tal cual', cargaEfectiva('lastre', 10, 80) === 90 && cargaEfectiva('asistencia', 10, 80) === 70 && cargaEfectiva('carga', 10, 80) === 10)
   check('kgMejor: más kg mejor salvo en asistencia', kgMejor('lastre', 5, 0) && kgMejor('carga', 61, 60) && kgMejor('asistencia', 0, 5) && !kgMejor('asistencia', 5, 0))
@@ -596,6 +597,10 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const rMixta = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [10, 10]), sD('b', '2026-02-05', [5, 0, 0]), sD('c', '2026-03-05', [2.5, 2.5])])
   check('reclasificar: sesión frontera mixta → se parte (sin ayuda = Dominadas, con ayuda = asistidas)',
     nombres(rMixta) === 'Dominadas asistidas:10/10 | Dominadas:0/0+Dominadas asistidas:5 | Dominadas:2.5/2.5')
+  // 4b) La sesión a peso corporal se guardó con el kg EN BLANCO (y reps): también es la frontera
+  const enBlanco: Sesion = { ...sD('b', '2026-02-05', []), ejercicios: [{ ...sD('b', '2026-02-05', []).ejercicios[0], series: [{ numero: 1, reps: 8, pesoKg: '' }, { numero: 2, reps: 7, pesoKg: '' }] }] }
+  const rBlanco = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20]), enBlanco, sD('c', '2026-03-05', [5]), sD('d', '2026-04-05', [10])])
+  check('reclasificar: sesión con el kg en blanco y reps = peso corporal (frontera); después, lastre', nombres(rBlanco) === 'Dominadas asistidas:20 | Dominadas:/ | Dominadas:5 | Dominadas:10')
   // 5) Desde el día del cambio no se toca nada (aunque no haya frontera)
   const rHoy = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20]), sD('b', FECHA_CAMBIO_DOMINADAS, [5]), sD('c', '2026-12-28', [7.5])])
   check('reclasificar: sesiones desde el día del cambio intactas', nombres(rHoy) === 'Dominadas asistidas:20 | Dominadas:5 | Dominadas:7.5')
@@ -618,6 +623,8 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   check('color kg: asistidas frente a la MENOR ayuda del último entreno', getPesoColor(0, ['7.5'], ult(10, 5), 'asistencia') === 'bajo' && getPesoColor(0, ['2,5'], ult(10, 5), 'asistencia') === 'superado')
   check('color kg: series 2+ frente a la anterior (lastre sube = superado; asistencia sube = bajo)', getPesoColor(1, ['5', '7.5'], null, 'lastre') === 'superado' && getPesoColor(1, ['5', '7.5'], null, 'asistencia') === 'bajo')
   check('color kg: en carga 0 kg sigue sin ser un dato (neutro)', getPesoColor(0, ['5'], ult(0), 'carga') === 'neutro' && getPesoColor(0, ['0'], ult(5), 'carga') === 'neutro')
+  check('color kg: asistidas — una fila suelta a 0 kg sin reps en el último entreno no cuenta como "sin ayuda"',
+    getPesoColor(0, ['7.5'], { series: [{ pesoKg: 10, reps: 8 }, { pesoKg: 0, reps: '' }] }, 'asistencia') === 'superado')
   check('color kg: campo vacío → neutro', getPesoColor(0, [''], ult(5), 'lastre') === 'neutro')
 
   const sr = (reps: number | '', pesoKg: number | '') => ({ numero: 1, reps, pesoKg })

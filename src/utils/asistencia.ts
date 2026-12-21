@@ -35,9 +35,10 @@ export const PESO_CORPORAL_DEFECTO = 75
  */
 export const FECHA_CAMBIO_DOMINADAS = '2026-12-21'
 
-/** "Dominadas asistidas", "Dominada asistida", "Dominadas con asistencia"… */
+/** "Dominadas asistidas", "Dominada asistida", "Dominadas con asistencia"… (no "sin asistencia") */
 export function esEjercicioAsistido(nombre: string): boolean {
   const n = normalizarNombre(nombre)
+  if (/\bsin (asistencia|asistid|ayuda)/.test(n)) return false
   return n.includes('asistid') || n.includes('asistencia')
 }
 
@@ -75,7 +76,8 @@ export function pesoCorporalO(
 
 const valida = (s: Serie) => s.reps !== '' && Number(s.reps) > 0 && s.pesoKg !== '' && Number(s.pesoKg) >= 0
 const conAyuda = (s: Serie) => valida(s) && Number(s.pesoKg) > 0
-const sinPeso = (s: Serie) => valida(s) && Number(s.pesoKg) === 0
+/** A peso corporal: 0 kg, o el kg en blanco con reps (se guardó sin escribir el peso) */
+const sinPeso = (s: Serie) => s.reps !== '' && Number(s.reps) > 0 && (s.pesoKg === '' || Number(s.pesoKg) === 0)
 const nombreDe = (e: SesionEjercicio) => e.nombreSustituido ?? e.nombreSnapshot
 /** Orden total de sesiones: fecha y, el mismo día, id (fecha de largo fijo) */
 const orden = (x: { fecha: string; id: string }) => `${x.fecha}|${x.id}`
@@ -93,8 +95,8 @@ function comoAsistidas(e: SesionEjercicio, series: Serie[]): SesionEjercicio {
 
 /**
  * Frontera de cada Dominadas (clave canónica) en el histórico antiguo. Regla: antes de FECHA_CAMBIO_DOMINADAS, los kg de
- * Dominadas son AYUDA hasta la primera sesión con alguna serie a 0 kg (llegar
- * a peso corporal); en esa sesión las series con kg siguen siendo ayuda y,
+ * Dominadas son AYUDA hasta la primera sesión con alguna serie a 0 kg o con el
+ * kg en blanco y reps (llegar a peso corporal); en esa sesión las series con kg siguen siendo ayuda y,
  * desde la siguiente, los kg son lastre.
  * Limitaciones conocidas: sin ninguna sesión a 0 kg, todo lo anterior al
  * cambio se lee como asistencia; volver a usar ayuda después de haber llegado

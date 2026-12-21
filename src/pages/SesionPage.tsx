@@ -1074,6 +1074,7 @@ function UltimoEntrenoCard({
 
   // Si no hay último entreno, buscar nombres del historial parecidos al actual
   // (mismas palabras clave) para avisar de un posible nombre distinto.
+  const tipoActual = tipoPeso(nombreActual ?? '')
   const parecidos = useMemo(() => {
     if (ultimoEntreno || !nombreActual) return [] as string[]
     const STOP = new Set(['de', 'al', 'en', 'con', 'a', 'el', 'la', 'y', 'del', 'los', 'las'])
@@ -1084,6 +1085,8 @@ function UltimoEntrenoCard({
     for (const ses of historialSesiones) for (const ej of ses.ejercicios) {
       const n = (ej.nombreSustituido ?? ej.nombreSnapshot ?? '').trim()
       if (!n || nombreCanonico(n) === nombreCanonico(nombreActual)) continue
+      // "Dominadas" y "Dominadas asistidas" no son el mismo ejercicio (los kg significan otra cosa)
+      if (tipoPeso(n) !== tipoPeso(nombreActual)) continue
       const t = toks(n)
       let comunes = 0
       for (const x of actual) if (t.has(x)) comunes++
@@ -1117,7 +1120,7 @@ function UltimoEntrenoCard({
 
   // Comparar peso objetivo con lo apuntado hoy (en asistidas, menos ayuda = alcanzado)
   const objetivoSuperado =
-    objetivoPeso !== null ? objetivoAlcanzado(seriesActuales, objetivoPeso, tipoPeso(nombreActual ?? '')) : null
+    objetivoPeso !== null ? objetivoAlcanzado(seriesActuales, objetivoPeso, tipoActual) : null
 
   return (
     <div className="mx-5 animate-in fade-in slide-in-from-top-2 duration-300">
@@ -1181,9 +1184,10 @@ function UltimoEntrenoCard({
               const serieAnterior = penultimoEntreno?.series.find((sp) => sp.numero === s.numero)
               const pesoAnterior  = serieAnterior && serieAnterior.pesoKg !== '' ? Number(serieAnterior.pesoKg) : null
               const pesoHist      = Number(s.pesoKg)
+              // sube = mejora (verde): más kg, o menos ayuda en las asistidas
               const tendencia     =
                 pesoAnterior !== null && !isNaN(pesoAnterior) && !isNaN(pesoHist) && pesoHist !== pesoAnterior
-                  ? pesoHist > pesoAnterior ? 'sube' : 'baja'
+                  ? kgMejor(tipoActual, pesoHist, pesoAnterior) ? 'sube' : 'baja'
                   : null
               return (
                 <Fragment key={i}>
@@ -1197,11 +1201,10 @@ function UltimoEntrenoCard({
                     {s.etiqueta && (
                       <div className={`w-1.5 h-1.5 rounded-full ml-0.5 shrink-0 ${ETIQUETA_DOT[s.etiqueta]}`} />
                     )}
-                    {tendencia === 'sube' && (
-                      <ArrowUp size={9} className="text-emerald-400 animate-pulse shrink-0 ml-0.5" />
-                    )}
-                    {tendencia === 'baja' && (
-                      <ArrowDown size={9} className="text-red-400 animate-pulse shrink-0 ml-0.5" />
+                    {/* La flecha indica hacia dónde fueron los kg; el color, si fue a mejor */}
+                    {tendencia !== null && (pesoHist > (pesoAnterior ?? 0)
+                      ? <ArrowUp size={9} className={`${tendencia === 'sube' ? 'text-emerald-400' : 'text-red-400'} animate-pulse shrink-0 ml-0.5`} />
+                      : <ArrowDown size={9} className={`${tendencia === 'sube' ? 'text-emerald-400' : 'text-red-400'} animate-pulse shrink-0 ml-0.5`} />
                     )}
                   </div>
                 </Fragment>

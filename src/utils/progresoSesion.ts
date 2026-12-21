@@ -26,7 +26,7 @@ export type PesoColor = 'superado' | 'bajo' | 'neutro'
 export function getPesoColor(
   i: number,
   pesosRaw: string[],
-  ultimoEntreno: { series: { pesoKg: number | string }[] } | null,
+  ultimoEntreno: { series: { pesoKg: number | string; reps?: number | string }[] } | null,
   tipo: TipoPeso = 'carga',
 ): PesoColor {
   const minimo = tipo === 'carga' ? 0 : -1 // carga: 0 kg no es un dato; lastre/asistencia: sí
@@ -39,7 +39,9 @@ export function getPesoColor(
   if (i === 0) {
     // Serie 1: frente a la MEJOR del último entreno (más kg; menos ayuda en asistencia)
     if (!ultimoEntreno) return 'neutro'
+    // lastre/asistencia: una fila suelta a 0 kg sin reps no es "sin ayuda" ni "peso corporal"
     const vals = ultimoEntreno.series
+      .filter((s) => tipo === 'carga' || s.reps === undefined || (s.reps !== '' && Number(s.reps) > 0))
       .map((s) => parseFloat(String(s.pesoKg).replace(',', '.')))
       .filter((v) => Number.isFinite(v) && v > minimo)
     if (vals.length === 0) return 'neutro'

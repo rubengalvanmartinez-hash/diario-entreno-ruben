@@ -17,6 +17,7 @@ import {
   type TonoIntensidad,
 } from '../utils/intensidad'
 import { nombreCanonico } from '../utils/normalizar'
+import { reclasificarDominadasAsistidas } from '../utils/asistencia'
 
 // ── Utilidades de fecha (todo en fecha local, formato ISO YYYY-MM-DD) ─────────
 
@@ -238,6 +239,12 @@ export default function HistorialPage() {
     if (!sesionSel) return []
     return historialRef.filter((s) => s.fecha < sesionSel.fecha && s.id !== sesionSel.id)
   }, [historialRef, sesionSel])
+  // La sesión del informe, con sus Dominadas antiguas con asistencia leídas como
+  // "Dominadas asistidas" (igual que historialPrevio) y sus kg tal cual se apuntaron
+  const sesionInforme = useMemo(
+    () => (sesionSel ? reclasificarDominadasAsistidas(historialCrudo).find((s) => s.id === sesionSel.id) ?? sesionSel : null),
+    [historialCrudo, sesionSel],
+  )
 
   const cerrarInforme = () => setSesionSel(null)
 
@@ -392,12 +399,12 @@ export default function HistorialPage() {
       )}
 
       {/* Informe del día (mismo componente que el resumen de fin de sesión) */}
-      {sesionSel && (
+      {sesionInforme && (
         <ResumenSesion
-          key={sesionSel.id}
-          sesion={sesionSel}
+          key={sesionInforme.id}
+          sesion={sesionInforme}
           historialPrevio={historialPrevio}
-          diaNombre={DIA_NOMBRE[String(sesionSel.dia)] ?? 'Sesión'}
+          diaNombre={DIA_NOMBRE[String(sesionInforme.dia)] ?? 'Sesión'}
           hayObjetivoSuperado={false}
           onFinalizar={cerrarInforme}
           onSeguir={cerrarInforme}

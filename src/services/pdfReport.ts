@@ -1,5 +1,7 @@
 import jsPDF from 'jspdf'
 import type { Sesion, Ejercicio } from '../types/models'
+import { kgMejor, tipoPeso } from '../utils/asistencia'
+import { pesoReferencia } from '../utils/progresoSesion'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Paleta de colores
@@ -137,15 +139,13 @@ function sesionesDelMes(sesiones: Sesion[], mes: number, anio: number): Sesion[]
     .sort((a, b) => a.fecha.localeCompare(b.fecha))
 }
 
+/** Mejores kg de la sesión: el máximo (Dominadas: lastre, 0 kg incluido) o la menor ayuda en asistidas */
 function pesoMaxEj(sesion: Sesion, nombre: string): number | null {
   const ej = sesion.ejercicios.find(
     (e) => e.nombreSnapshot === nombre && e.completado && !e.saltado,
   )
   if (!ej) return null
-  const vals = ej.series
-    .filter((s) => typeof s.pesoKg === 'number' && (s.pesoKg as number) > 0)
-    .map((s) => s.pesoKg as number)
-  return vals.length > 0 ? Math.max(...vals) : null
+  return pesoReferencia(ej.series, tipoPeso(nombre))
 }
 
 function dd_mm(iso: string): string {
@@ -403,12 +403,15 @@ function drawExerciseBlock(
 
   // Pills de estadísticas
   const STATS_Y = CHART_Y + CHART_H + 4
-  const mejorPeso = puntos.length > 0 ? Math.max(...puntos.map((p) => p.valor)) : null
+  // En asistidas el mejor es la MENOR ayuda
+  const tipo      = tipoPeso(nombre)
+  const mejorDe   = (xs: number[]) => (tipo === 'asistencia' ? Math.min(...xs) : Math.max(...xs))
+  const mejorPeso = puntos.length > 0 ? mejorDe(puntos.map((p) => p.valor)) : null
   const pesosAnt  = sesMesAnt.flatMap((s) => {
     const pm = pesoMaxEj(s, nombre)
     return pm !== null ? [pm] : []
   })
-  const maxAnt = pesosAnt.length > 0 ? Math.max(...pesosAnt) : null
+  const maxAnt = pesosAnt.length > 0 ? mejorDe(pesosAnt) : null
 
   // Pill "Mejor"
   if (mejorPeso !== null) {
@@ -426,8 +429,9 @@ function drawExerciseBlock(
   // Pill comparativa
   if (maxAnt !== null && mejorPeso !== null) {
     const diff  = mejorPeso - maxAnt
-    const pct   = ((diff / maxAnt) * 100).toFixed(1)
-    const isPos = diff >= 0
+    // % sobre 0 kg (lastre desde peso corporal) no tiene sentido
+    const pct   = maxAnt !== 0 ? ((diff / maxAnt) * 100).toFixed(1) : null
+    const isPos = diff === 0 || kgMejor(tipo, mejorPeso, maxAnt)
     const sign  = diff >= 0 ? '+' : ''
     const arrow = diff >= 0 ? '+ ' : '- '
     F(doc, isPos ? C.greenPill : C.negRedPill)
@@ -436,7 +440,7 @@ function drawExerciseBlock(
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(8)
     doc.text(
-      `${arrow}${Math.abs(diff).toFixed(1)} kg  (${sign}${pct}%)  vs mes ant.`,
+      `${arrow}${Math.abs(diff).toFixed(1)} kg${pct !== null ? `  (${sign}${pct}%)` : ''}  vs mes ant.`,
       ML + 88, STATS_Y + 8,
     )
   } else if (maxAnt === null && mejorPeso !== null) {
