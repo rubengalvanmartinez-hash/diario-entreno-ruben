@@ -601,6 +601,9 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const enBlanco: Sesion = { ...sD('b', '2026-02-05', []), ejercicios: [{ ...sD('b', '2026-02-05', []).ejercicios[0], series: [{ numero: 1, reps: 8, pesoKg: '' }, { numero: 2, reps: 7, pesoKg: '' }] }] }
   const rBlanco = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20]), enBlanco, sD('c', '2026-03-05', [5]), sD('d', '2026-04-05', [10])])
   check('reclasificar: sesión con el kg en blanco y reps = peso corporal (frontera); después, lastre', nombres(rBlanco) === 'Dominadas asistidas:20 | Dominadas:/ | Dominadas:5 | Dominadas:10')
+  const olvido: Sesion = { ...sD('b', '2026-02-05', []), ejercicios: [{ ...sD('b', '2026-02-05', []).ejercicios[0], series: [{ numero: 1, reps: 8, pesoKg: 30 }, { numero: 2, reps: 8, pesoKg: '' }, { numero: 3, reps: 7, pesoKg: 30 }] }] }
+  const rOlvido = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [30]), olvido, sD('c', '2026-03-05', [25])])
+  check('reclasificar: un kg en blanco suelto entre series con ayuda ([30, "", 30]) NO es la frontera', nombres(rOlvido) === 'Dominadas asistidas:30 | Dominadas asistidas:30//30 | Dominadas asistidas:25')
   // 5) Desde el día del cambio no se toca nada (aunque no haya frontera)
   const rHoy = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20]), sD('b', FECHA_CAMBIO_DOMINADAS, [5]), sD('c', '2026-12-28', [7.5])])
   check('reclasificar: sesiones desde el día del cambio intactas', nombres(rHoy) === 'Dominadas asistidas:20 | Dominadas:5 | Dominadas:7.5')

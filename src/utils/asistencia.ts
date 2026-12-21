@@ -76,8 +76,15 @@ export function pesoCorporalO(
 
 const valida = (s: Serie) => s.reps !== '' && Number(s.reps) > 0 && s.pesoKg !== '' && Number(s.pesoKg) >= 0
 const conAyuda = (s: Serie) => valida(s) && Number(s.pesoKg) > 0
-/** A peso corporal: 0 kg, o el kg en blanco con reps (se guardó sin escribir el peso) */
-const sinPeso = (s: Serie) => s.reps !== '' && Number(s.reps) > 0 && (s.pesoKg === '' || Number(s.pesoKg) === 0)
+const conReps = (s: Serie) => s.reps !== '' && Number(s.reps) > 0
+/**
+ * ¿Hizo alguna serie a peso corporal? 0 kg, o el kg en blanco con reps cuando
+ * NINGUNA serie de ese día lleva kg (se guardó sin escribir el peso). Un kg en
+ * blanco suelto entre series con ayuda ([30, '', 30]) es un olvido, no la frontera.
+ */
+const aPesoCorporal = (series: Serie[]) =>
+  series.some((s) => valida(s) && Number(s.pesoKg) === 0) ||
+  (!series.some(conAyuda) && series.some((s) => conReps(s) && s.pesoKg === ''))
 const nombreDe = (e: SesionEjercicio) => e.nombreSustituido ?? e.nombreSnapshot
 /** Orden total de sesiones: fecha y, el mismo día, id (fecha de largo fijo) */
 const orden = (x: { fecha: string; id: string }) => `${x.fecha}|${x.id}`
@@ -118,7 +125,7 @@ function fasesAsistencia(historial: Sesion[]): Map<string, { frontera: string | 
   const out = new Map<string, { frontera: string | null }>()
   for (const [clave, l] of porClave) {
     l.sort((a, b) => (orden(a) < orden(b) ? -1 : orden(a) > orden(b) ? 1 : 0))
-    const frontera = l.find((x) => x.e.series.some(sinPeso))
+    const frontera = l.find((x) => aPesoCorporal(x.e.series))
     out.set(clave, { frontera: frontera ? orden(frontera) : null })
   }
   return out

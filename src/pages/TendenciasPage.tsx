@@ -383,7 +383,8 @@ export default function TendenciasPage() {
       const matchExacto = nombresConfig.includes(nh)
       const matchCanon  = canonConfig.includes(nombreCanonico(nh))
       if (!matchExacto && matchCanon) soloNormalizacion.push(nh)
-      if (!matchExacto && !matchCanon) sinMatch.push(nh)
+      // Los asistidos fuera de rutina (Dominadas asistidas) son esperables, no erratas
+      if (!matchExacto && !matchCanon && !esEjercicioAsistido(nh)) sinMatch.push(nh)
     }
 
     console.log('[fitlog] Nombres únicos en historial:', Array.from(nombresHistorial).sort())
@@ -642,12 +643,20 @@ function ResumenGeneral() {
             <span className="text-[10px] text-zinc-600 font-semibold uppercase text-right">1RM</span>
             <span />
           </div>
-          {personalRecords.map(({ ej, tipo, mejorPeso, mejor1RM, mejorFecha }) => (
+          {personalRecords.map(({ ej, tipo, mejorPeso, mejor1RM, mejorFecha }) => {
+            // Los "Extra" (p. ej. Dominadas asistidas del histórico antiguo) no se editan
+            // aquí: sus series están guardadas bajo el ejercicio original
+            const editable = !ej.id.startsWith(PREFIJO_EXTRA)
+            return (
             <button
               key={ej.id}
-              onClick={() => setPanelPR({ id: ej.id, nombre: ej.nombre })}
-              className="w-full grid grid-cols-[1fr_auto_auto_16px] gap-x-3 items-center px-4 py-3
-                         border-b border-zinc-800/50 last:border-0 active:bg-zinc-800/50 text-left"
+              onClick={editable ? () => setPanelPR({ id: ej.id, nombre: ej.nombre }) : undefined}
+              disabled={!editable}
+              className={[
+                'w-full grid grid-cols-[1fr_auto_auto_16px] gap-x-3 items-center px-4 py-3',
+                'border-b border-zinc-800/50 last:border-0 text-left',
+                editable ? 'active:bg-zinc-800/50' : 'cursor-default',
+              ].join(' ')}
             >
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">{ej.nombre}</p>
@@ -663,9 +672,10 @@ function ResumenGeneral() {
               <p className="text-sm font-bold text-purple-400 tabular-nums text-right shrink-0">
                 {mejor1RM.toFixed(1)}
               </p>
-              <ChevronRight size={14} className="text-zinc-600 shrink-0" />
+              {editable ? <ChevronRight size={14} className="text-zinc-600 shrink-0" /> : <span />}
             </button>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>
