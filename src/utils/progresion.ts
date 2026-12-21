@@ -5,6 +5,11 @@
  * referencia Entrena-T) se toma una métrica por sesión:
  *  - 1RM estimado (Epley) si el ejercicio se hace con peso,
  *  - repeticiones máximas si es a peso corporal (peso 0 siempre).
+ *  - Dominadas (lastre) y Dominadas asistidas: 1RM estimado con la carga
+ *    efectiva (peso corporal + lastre, o − ayuda), así 0 kg y con lastre van en
+ *    la misma escala y más lastre (o menos ayuda) es más fuerza. El peso
+ *    corporal es UNO para todas las sesiones (el actual): un cambio de peso
+ *    corporal no fabrica progresos ni regresiones.
  * y sobre las últimas sesiones (suavizadas por mediana de 3) se clasifica
  * comparando la TENDENCIA RECIENTE (media de las últimas 3) con la PREVIA
  * (las 3 anteriores) — nunca contra picos antiguos ni datos sueltos:
@@ -19,6 +24,7 @@
 import type { Sesion } from '../types/models'
 import { nombreCanonico } from './normalizar'
 import { grupoDeEjercicio, type GrupoId } from './gruposMusculares'
+import { cargaEfectiva, PESO_CORPORAL_DEFECTO, tipoPeso, type TipoPeso } from './asistencia'
 
 export type EstadoProgresion = 'progresando' | 'estable' | 'estancado' | 'regresion'
 
@@ -31,6 +37,8 @@ export interface AnalisisEjercicio {
   clave: string
   nombre: string
   grupo: GrupoId
+  /** Qué son los kg: carga, lastre (Dominadas) o asistencia */
+  tipo: TipoPeso
   metrica: 'e1rm' | 'reps'
   /** Últimas sesiones con datos (cronológico, máx. VENTANA) */
   puntos: PuntoProgresion[]
@@ -57,10 +65,14 @@ function epley(peso: number, reps: number): number {
   return reps <= 1 ? peso : peso * (1 + reps / 30)
 }
 
-/** Analiza la progresión de todos los ejercicios con ≥ MIN_SESIONES sesiones con datos. */
+/**
+ * Analiza la progresión de todos los ejercicios con ≥ MIN_SESIONES sesiones con datos.
+ * pesoCorporal: solo para lastre/asistencia (el mismo en todas las sesiones).
+ */
 export function analizarProgresion(
   historial: Sesion[],
   hoy: string = new Date().toISOString().slice(0, 10),
+  pesoCorporal: number = PESO_CORPORAL_DEFECTO,
 ): AnalisisEjercicio[] {
   // Agrupar sesiones por ejercicio (nombre canónico)
   type Acc = { nombre: string; fechas: Map<string, { e1rm: number; reps: number; conPeso: boolean }> }
@@ -80,9 +92,14 @@ export function analizarProgresion(
       if (!porClave.has(clave)) porClave.set(clave, { nombre, fechas: new Map() })
       const acc = porClave.get(clave)!
       acc.nombre = nombre // el nombre más reciente gana
-      const e1rm = Math.max(...validas.map((s) => epley(Number(s.pesoKg), Number(s.reps))))
+      const tipo = tipoPeso(nombre)
+      const carga = (s: (typeof validas)[number]) => cargaEfectiva(tipo, Number(s.pesoKg), pesoCorporal)
+      // Lastre/asistencia: SIEMPRE con la carga efectiva (0 kg = peso corporal / sin ayuda)
+      const conCarga = tipo === 'carga' ? validas : validas.filter((s) => carga(s) > 0)
+      if (conCarga.length === 0) continue
+      const e1rm = Math.max(...conCarga.map((s) => epley(carga(s), Number(s.reps))))
       const reps = Math.max(...validas.map((s) => Number(s.reps)))
-      const conPeso = validas.some((s) => Number(s.pesoKg) > 0)
+      const conPeso = tipo !== 'carga' || validas.some((s) => Number(s.pesoKg) > 0)
       const prev = acc.fechas.get(ses.fecha)
       acc.fechas.set(ses.fecha, {
         e1rm: Math.max(prev?.e1rm ?? 0, e1rm),
@@ -104,7 +121,8 @@ export function analizarProgresion(
     if (fechas[fechas.length - 1] < limiteLista) continue
 
     // Métrica: reps si el ejercicio se hace AHORA a peso corporal (últimas 2 sesiones
-    // sin peso) o nunca ha llevado peso — evita mezclar épocas con/sin lastre (Dominadas)
+    // sin peso) o nunca ha llevado peso — evita mezclar épocas con/sin peso.
+    // (Dominadas y asistidas cuentan siempre "con peso": la carga efectiva)
     const registros = fechas.map((f) => acc.fechas.get(f)!)
     const usaPeso = registros.slice(-2).some((v) => v.conPeso) && registros.some((v) => v.conPeso)
     const todos: PuntoProgresion[] = []
@@ -157,6 +175,7 @@ export function analizarProgresion(
       clave,
       nombre: acc.nombre,
       grupo: grupoDeEjercicio(acc.nombre),
+      tipo: tipoPeso(acc.nombre),
       metrica: usaPeso ? 'e1rm' : 'reps',
       puntos,
       estado,

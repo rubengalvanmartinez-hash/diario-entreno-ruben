@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/shallow'
 import { useFitLogStore, selectEjerciciosPorDia } from '../store/useFitLogStore'
 import type { DiaId, Ejercicio } from '../types/models'
 import { cerrarSesionPrevia } from '../services/cierreSesion'
+import { NOMBRE_DOMINADAS_ASISTIDAS } from '../utils/asistencia'
 
 const DIAS: { id: DiaId; label: string }[] = [
   { id: 1, label: 'Día 1' },
@@ -299,6 +300,11 @@ function EjercicioCheckRow({
 
 // ── ExtraModal ────────────────────────────────────────────────────────────────
 
+/** Ejercicios fuera de rutina con un significado propio de los kg */
+const EXTRAS_RAPIDOS = [
+  { nombre: NOMBRE_DOMINADAS_ASISTIDAS, ayuda: 'kg = ayuda de la máquina · menos = mejor' },
+]
+
 function ExtraModal({ onClose, onStart }: { onClose: () => void; onStart: () => void }) {
   const iniciarSesionExtra = useFitLogStore((s) => s.iniciarSesionExtra)
   const sesionActiva       = useFitLogStore(useShallow((s) => s.sesionActiva))
@@ -360,6 +366,26 @@ function ExtraModal({ onClose, onStart }: { onClose: () => void; onStart: () => 
               className="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-white
                          placeholder-zinc-600 focus:outline-none focus:ring-2 focus:ring-orange-500"
             />
+            {/* Atajos: ejercicios que no están en ninguna rutina */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {EXTRAS_RAPIDOS.map((x) => (
+                <button
+                  key={x.nombre}
+                  type="button"
+                  onClick={() => setNombre(x.nombre)}
+                  aria-pressed={nombre.trim() === x.nombre}
+                  className={[
+                    'rounded-xl border px-3 py-1.5 text-left transition-colors',
+                    nombre.trim() === x.nombre
+                      ? 'border-orange-500 bg-orange-600/15 text-white'
+                      : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 active:bg-zinc-700',
+                  ].join(' ')}
+                >
+                  <span className="block text-xs font-semibold">{x.nombre}</span>
+                  <span className="block text-[10px] text-zinc-500">{x.ayuda}</span>
+                </button>
+              ))}
+            </div>
           </div>
           <button
             onClick={handleEmpezar}

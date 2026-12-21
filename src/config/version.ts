@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.8.1'
+export const APP_VERSION = '2.8.2'
 
 export type TipoCambio = 'mayor' | 'media' | 'menor'
 
@@ -10,6 +10,20 @@ export interface EntradaChangelog {
 }
 
 export const CHANGELOG: EntradaChangelog[] = [
+  {
+    version: '2.8.2',
+    fecha: '21/12/2026',
+    tipo: 'menor',
+    cambios: [
+      'BUG: en Dominadas subir de peso no contaba como mejora (salía en rojo o como bajada). Las Dominadas se trataban como ASISTIDAS (más kg = más ayuda = peor). Ahora son Dominadas con LASTRE: los kg son el peso que te añades al cuerpo, 0 kg es a peso corporal y más kg = mejor en todas partes: colores de los kg durante la sesión, "⬆️ ¡Más lastre!" y récords en el resumen, Progresión, Tendencias y mapa de intensidad',
+      'NUEVO ejercicio "Dominadas asistidas", fuera de cualquier rutina: Rutina → Ejercicio extra → atajo "Dominadas asistidas". Ahí los kg son la AYUDA de la máquina y menos = mejor (también el peso objetivo 🎯: se alcanza al bajar la ayuda). Si usas la máquina de asistencia, apúntalas así y no como "Dominadas" (cualquier ejercicio cuyo nombre diga "asistida(s)" o "con asistencia" funciona igual)',
+      'Histórico antiguo: no se borra ni se modifica nada. Solo al analizar, tus Dominadas anteriores a hoy con kg hasta la primera sesión en que hiciste alguna serie a 0 kg se leen como "Dominadas asistidas" (con su propia gráfica en Tendencias, marcada "Extra"); desde esa sesión los kg ya son lastre. En Tendencias se indica hasta qué fecha se ha aplicado. Si nunca llegaste a 0 kg todo lo anterior se lee como asistencia, y si volviste a usar ayuda después de llegar a 0 kg se lee como lastre',
+      'Fuerza de Dominadas y asistidas con tu peso: 1RM estimado con la carga real (tu peso + lastre, o tu peso − ayuda), así 0 kg y con lastre van en la misma escala. Usa tu último peso registrado (75 kg si no hay registros) y el mismo para todas las sesiones: un cambio de peso corporal no fabrica progresos',
+      'Progresión: las Dominadas a peso corporal ya no se miden por repeticiones sino por 1RM con tu peso, y al empezar a meter lastre las sesiones a 0 kg ya no se descartan (antes la tarjeta podía quedarse sin datos). Las asistidas que bajan la ayuda salen progresando, no en regresión',
+      'Tendencias: las Dominadas a 0 kg cuentan en las gráficas y en Personal Records (antes desaparecían); en asistidas las tarjetas dicen "Menos ayuda" y la gráfica "Ayuda mínima (menos = mejor)", con la tendencia en verde al bajar la ayuda',
+      '63 tests nuevos (290 en total): reclasificación (lo normal, sin ninguna sesión a 0 kg, vuelta a la ayuda, sesión frontera mixta, idempotencia, día del cambio), colores, récords y peso objetivo 🎯 de la sesión, progreso de hoy, progresión, Tendencias y mapa de intensidad con lastre. Con la reclasificación, el mapa de intensidad de un año de prueba da exactamente lo mismo que antes',
+    ],
+  },
   {
     version: '2.8.1',
     fecha: '19/12/2026',

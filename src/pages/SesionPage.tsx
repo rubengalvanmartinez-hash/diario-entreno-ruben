@@ -11,6 +11,9 @@ import { factorEquivalencia, tieneEquivalencia, aGimnasio, redondearPeso, factor
 import { setEquivalenciaSync } from '../services/supabase'
 import { getUsuarioActivo, getIdActivo, type UsuarioActivo } from '../services/supabase'
 import { normalizarNombre, nombreCanonico, matchesEjercicio } from '../utils/normalizar'
+import { tipoPeso, kgMejor, pesoCorporalO } from '../utils/asistencia'
+import { crearPesoCorporal } from '../utils/intensidad'
+import { getPesoColor, calcularProgresos, pesoReferencia, objetivoAlcanzado, TOLERANCIA_FUERZA, type ProgresoEjercicio } from '../utils/progresoSesion'
 import { enqueueEjercicio, subscribeSyncStatus, type SyncStatus } from '../services/syncQueue'
 import { cerrarSesionActiva, cerrarSesionPrevia, guardarSesionEnCurso, recienArchivadaAlArrancar } from '../services/cierreSesion'
 import { conectarSesionRealtime, emitirOp, suscribirOpsRemotas, useEstadoRealtime } from '../services/sesionRealtime'
@@ -96,47 +99,6 @@ function lanzarObjetivoCelebration() {
     )
     anim.onfinish = () => el.remove()
   }
-}
-
-/** Helper para colorear campo de peso según máximo histórico (S1) o serie anterior (S2+).
- *  Para ejercicios de asistencia (esAsistencia=true) la lógica se invierte:
- *  peso menor = 'superado' (menos ayuda = mejora), peso mayor = 'bajo'. */
-type PesoColor = 'superado' | 'bajo' | 'neutro'
-function getPesoColor(
-  i: number,
-  pesosRaw: string[],
-  ultimoEntreno: { series: { pesoKg: number | string }[] } | null,
-  esAsistencia = false,
-): PesoColor {
-  const rawStr = pesosRaw[i] ?? ''
-  if (rawStr.trim() === '') return 'neutro'
-  const num = parseFloat(rawStr.replace(',', '.'))
-  if (isNaN(num) || num <= 0) return 'neutro'
-
-  const mejor  = (a: number, ref: number) => esAsistencia ? a < ref : a > ref
-  const peor   = (a: number, ref: number) => esAsistencia ? a > ref : a < ref
-
-  if (i === 0) {
-    // Serie 1: comparar vs máximo peso del último entreno histórico
-    if (!ultimoEntreno) return 'neutro'
-    const vals = ultimoEntreno.series
-      .map((s) => parseFloat(String(s.pesoKg).replace(',', '.')))
-      .filter((v) => v > 0 && isFinite(v))
-    if (vals.length === 0) return 'neutro'
-    const maxPrevio = Math.max(...vals)
-    if (mejor(num, maxPrevio)) return 'superado'
-    if (peor(num, maxPrevio))  return 'bajo'
-    return 'neutro'
-  }
-
-  // Series 2+: comparar vs serie anterior. Si la anterior está vacía → neutro (cascada)
-  const prevRaw = pesosRaw[i - 1] ?? ''
-  if (prevRaw.trim() === '') return 'neutro'
-  const prevNum = parseFloat(prevRaw.replace(',', '.'))
-  if (isNaN(prevNum) || prevNum <= 0) return 'neutro'
-  if (mejor(num, prevNum)) return 'superado'
-  if (peor(num, prevNum))  return 'bajo'
-  return 'neutro'
 }
 
 function formatFechaCorta(iso: string): string {
@@ -306,8 +268,8 @@ export default function SesionPage() {
         const nombre = ej.nombreSustituido ?? ej.nombreSnapshot
         const obj = state.objetivosPesoEntreno[nombre]
         if (!obj) return false
-        const vals = ej.series.map((s) => Number(s.pesoKg)).filter((v) => v > 0 && isFinite(v))
-        return vals.length > 0 && Math.max(...vals) >= obj
+        // Dominadas asistidas: alcanzado si la ayuda BAJA hasta el objetivo
+        return objetivoAlcanzado(ej.series, obj, tipoPeso(nombre)) === true
       })
       setHayObjetivoSuperado(superado)
     }
@@ -855,7 +817,7 @@ function EjercicioCard({
 
         {/* Filas */}
         {series.map((serie, i) => {
-          const pesoColor = getPesoColor(i, pesosRaw, ultimoEntreno, isAsistencia(nombre))
+          const pesoColor = getPesoColor(i, pesosRaw, ultimoEntreno, tipoPeso(nombre))
           const pesoBgStyle: React.CSSProperties =
             pesoColor === 'superado'
               ? { background: 'linear-gradient(135deg, rgba(6,78,59,0.55) 0%, rgba(39,39,42,0.9) 100%)' }
@@ -1153,18 +1115,9 @@ function UltimoEntrenoCard({
   // Serie válida = tiene reps o peso (peso 0 con reps es peso corporal, ej. Dominadas)
   const seriesValidas = ultimoEntreno.series.filter(serieConDatos)
 
-  // Comparar peso objetivo con peso máximo actual
-  const pesoMaxActual = seriesActuales
-    .filter((s) => s.pesoKg !== '' && Number(s.pesoKg) > 0)
-    .reduce<number | null>((max, s) => {
-      const v = Number(s.pesoKg)
-      return max === null || v > max ? v : max
-    }, null)
-
+  // Comparar peso objetivo con lo apuntado hoy (en asistidas, menos ayuda = alcanzado)
   const objetivoSuperado =
-    objetivoPeso !== null && pesoMaxActual !== null
-      ? pesoMaxActual >= objetivoPeso
-      : null
+    objetivoPeso !== null ? objetivoAlcanzado(seriesActuales, objetivoPeso, tipoPeso(nombreActual ?? '')) : null
 
   return (
     <div className="mx-5 animate-in fade-in slide-in-from-top-2 duration-300">
@@ -1746,152 +1699,6 @@ function fmtKg(kg: number): string {
   return kg % 1 === 0 ? String(kg) : kg.toFixed(1)
 }
 
-function calcularVolumen(series: Serie[]): number {
-  return series.reduce((sum, s) => {
-    if (s.pesoKg === '' || s.reps === '') return sum
-    const kg   = Number(s.pesoKg)
-    const reps = Number(s.reps)
-    if (!isFinite(kg) || !isFinite(reps) || kg <= 0 || reps <= 0) return sum
-    return sum + kg * reps
-  }, 0)
-}
-
-const ASISTENCIA_NOMBRES = ['dominadas']
-function isAsistencia(nombre: string): boolean {
-  const n = normalizarNombre(nombre)
-  return ASISTENCIA_NOMBRES.some((a) => n.includes(a))
-}
-
-/**
- * Progreso de un ejercicio al acabar la sesión. El VEREDICTO lo decide la
- * FUERZA (1RM estimado de la mejor serie; reps si es a peso corporal), que es
- * indiferente al intercambio peso↔reps: 60×12 ≈ 65×8. Subir de peso con menos
- * reps ya no sale en rojo — es un "escalón nuevo". El volumen queda como dato
- * secundario y nunca decide el color.
- */
-interface ProgresoEjercicio {
-  nombre: string
-  esAsistencia: boolean
-  /** 'e1rm' con peso; 'reps' a peso corporal */
-  metrica: 'e1rm' | 'reps'
-  fuerzaHoy: number
-  fuerzaAnterior: number | null
-  /** Mejor peso de la mejor serie (para detectar el escalón) */
-  pesoTopHoy: number | null
-  pesoTopAnterior: number | null
-  /** true si hoy la mejor serie lleva MÁS peso (o MENOS asistencia) que el último entreno */
-  escalonNuevo: boolean
-  /** Fuerza de las sesiones anteriores (cronológico: la más antigua primero, máx. 4) */
-  fuerzaPrevias: number[]
-  /** Media de la fuerza de las sesiones anteriores (hasta 4) */
-  fuerzaMedia: number | null
-  volActual: number
-  volAnterior: number | null
-  veredicto: 'escalon' | 'sube' | 'igual' | 'baja'
-}
-
-/** Tolerancia para considerar "misma fuerza" (±2 %) */
-const TOLERANCIA_FUERZA = 0.02
-
-function fuerzaDe(series: Serie[]): { valor: number; metrica: 'e1rm' | 'reps'; pesoTop: number | null } {
-  const validas = series.filter((s) => s.reps !== '' && Number(s.reps) > 0 && s.pesoKg !== '' && Number(s.pesoKg) >= 0)
-  const conPeso = validas.filter((s) => Number(s.pesoKg) > 0)
-  if (conPeso.length > 0) {
-    const e1rm = Math.max(...conPeso.map((s) => Number(s.pesoKg) * (Number(s.reps) <= 1 ? 1 : 1 + Number(s.reps) / 30)))
-    return { valor: Math.round(e1rm * 10) / 10, metrica: 'e1rm', pesoTop: Math.max(...conPeso.map((s) => Number(s.pesoKg))) }
-  }
-  if (validas.length > 0) {
-    return { valor: Math.max(...validas.map((s) => Number(s.reps))), metrica: 'reps', pesoTop: null }
-  }
-  return { valor: 0, metrica: 'e1rm', pesoTop: null }
-}
-
-/**
- * Para cada ejercicio completado, compara la FUERZA de hoy con la del último
- * entreno con datos y detecta si se ha subido de escalón de peso.
- * sesionActualId excluye la sesión recién completada del historial (puede
- * estar ahí si el pull de Supabase la trajo antes de mostrar el resumen).
- */
-function calcularProgresos(
-  completados: SesionEjercicio[],
-  historialOrdenado: Sesion[],
-  sesionActualId: string,
-): ProgresoEjercicio[] {
-  const resultado: ProgresoEjercicio[] = []
-  for (const ej of completados) {
-    const hoy = fuerzaDe(ej.series)
-    if (hoy.valor <= 0) continue
-    const nombre = ej.nombreSustituido ?? ej.nombreSnapshot
-    const esAsist = isAsistencia(nombre)
-
-    // Hasta 4 entrenos previos con datos de este ejercicio (más reciente primero)
-    const previas: Serie[][] = []
-    for (const ses of historialOrdenado) {
-      if (ses.id === sesionActualId) continue
-      const ejPrev = ses.ejercicios.find(
-        (e) => matchesEjercicio(e, ej.ejercicioId, nombre) && e.completado && !e.saltado,
-      )
-      if (ejPrev && ejPrev.series.some(serieConDatos)) {
-        previas.push(ejPrev.series)
-        if (previas.length >= 4) break
-      }
-    }
-    if (previas.length === 0) continue // primera vez: ya lo celebra el listado con ⭐
-
-    const seriesPrev = previas[0]
-    const prev = fuerzaDe(seriesPrev)
-    if (prev.valor <= 0) continue
-
-    // Si hoy es a peso corporal y antes con peso (o viceversa), comparar en reps
-    const repsMax = (series: Serie[]) => Math.max(0, ...series.filter((x) => x.reps !== '' && Number(x.reps) > 0).map((x) => Number(x.reps)))
-    let fuerzaHoy = hoy.valor, fuerzaAnterior = prev.valor, metrica = hoy.metrica
-    if (hoy.metrica !== prev.metrica) {
-      metrica = 'reps'
-      fuerzaHoy = repsMax(ej.series)
-      fuerzaAnterior = repsMax(seriesPrev)
-      if (fuerzaHoy <= 0 || fuerzaAnterior <= 0) continue
-    }
-
-    // Fuerza de cada sesión previa con la MISMA métrica (cronológico)
-    const fuerzaPrevias = previas
-      .map((sp) => (metrica === 'reps' ? repsMax(sp) : fuerzaDe(sp).metrica === 'e1rm' ? fuerzaDe(sp).valor : 0))
-      .filter((v) => v > 0)
-      .reverse()
-    const fuerzaMedia = fuerzaPrevias.length > 0
-      ? Math.round((fuerzaPrevias.reduce((a, b) => a + b, 0) / fuerzaPrevias.length) * 10) / 10
-      : null
-
-    // Escalón: la mejor serie de hoy lleva más peso (o menos asistencia)
-    const escalonNuevo =
-      hoy.pesoTop !== null && prev.pesoTop !== null &&
-      (esAsist ? hoy.pesoTop < prev.pesoTop : hoy.pesoTop > prev.pesoTop)
-
-    const ratio = fuerzaHoy / fuerzaAnterior
-    let veredicto: ProgresoEjercicio['veredicto']
-    if (escalonNuevo) veredicto = 'escalon'
-    else if (ratio > 1 + TOLERANCIA_FUERZA) veredicto = 'sube'
-    else if (ratio < 1 - TOLERANCIA_FUERZA) veredicto = 'baja'
-    else veredicto = 'igual'
-
-    resultado.push({
-      nombre,
-      esAsistencia: esAsist,
-      metrica,
-      fuerzaHoy,
-      fuerzaAnterior,
-      pesoTopHoy: hoy.pesoTop,
-      pesoTopAnterior: prev.pesoTop,
-      escalonNuevo,
-      fuerzaPrevias,
-      fuerzaMedia,
-      volActual: calcularVolumen(ej.series),
-      volAnterior: calcularVolumen(seriesPrev),
-      veredicto,
-    })
-  }
-  return resultado
-}
-
 function pesoMax(series: Serie[]): number | null {
   const vals = series
     .filter((s) => s.pesoKg !== '' && Number(s.pesoKg) > 0)
@@ -1940,11 +1747,12 @@ function generarTextoWhatsApp(
       // Ignorar sesiones donde el ejercicio se guardó sin datos (series vacías)
       return encontrado && encontrado.series.some(serieConDatos) ? encontrado : null
     }, null)
-    const maxHist     = ultimoHist ? pesoMax(ultimoHist.series) : null
+    const ejTipo      = tipoPeso(ejNombre)
+    const maxHist     = ultimoHist ? pesoReferencia(ultimoHist.series, ejTipo) : null
     // Récord: comparar en kg Entrena-T equivalentes (el listado muestra los kg reales)
     const ejRef       = sesionRef.ejercicios[sesion.ejercicios.indexOf(ej)] ?? ej
-    const maxActual   = pesoMax(ejRef.series)
-    const ejEsAsist   = isAsistencia(ejNombre)
+    const maxActual   = pesoReferencia(ejRef.series, ejTipo)
+    const ejEsAsist   = ejTipo === 'asistencia'
     if (ultimoHist === null && maxActual !== null) {
       lines.push('  ⭐ ¡Primera vez!')
     } else if (maxHist !== null && maxActual !== null) {
@@ -1984,15 +1792,22 @@ function generarTextoWhatsApp(
 
 // ── SeccionProgresoHoy ────────────────────────────────────────────────────────
 
+/** Unidad de la fuerza: en Dominadas (lastre/asistencia) el 1RM incluye tu peso corporal */
+function unidadFuerza(p: ProgresoEjercicio): string {
+  if (p.metrica !== 'e1rm') return 'reps'
+  return p.tipo === 'carga' ? 'kg 1RM est.' : 'kg 1RM est. con tu peso'
+}
+
 /** Texto del escalón nuevo (más peso, o menos asistencia). */
 function textoEscalon(p: ProgresoEjercicio): string {
   if (p.esAsistencia) return `⬆️ Menos asistencia: ${fmtKg(p.pesoTopAnterior!)} → ${fmtKg(p.pesoTopHoy!)} kg 💪`
+  if (p.tipo === 'lastre') return `⬆️ ¡Más lastre!: ${fmtKg(p.pesoTopAnterior!)} → ${fmtKg(p.pesoTopHoy!)} kg 💪`
   return `⬆️ ¡Nuevo escalón!: ${fmtKg(p.pesoTopAnterior!)} → ${fmtKg(p.pesoTopHoy!)} kg`
 }
 
 /** Línea de FUERZA (decide el color). En un escalón nuevo, mantenerse es lo esperado. */
 function lineaFuerza(p: ProgresoEjercicio): { texto: string; colorClass: string; mejora: boolean } {
-  const u = p.metrica === 'e1rm' ? 'kg 1RM est.' : 'reps'
+  const u = unidadFuerza(p)
   const diff = p.fuerzaHoy - (p.fuerzaAnterior ?? p.fuerzaHoy)
   const abs = Math.round(Math.abs(diff) * 10) / 10
   const igual = p.fuerzaAnterior !== null && Math.abs(diff) / p.fuerzaAnterior <= TOLERANCIA_FUERZA
@@ -2018,7 +1833,7 @@ function lineaFuerza(p: ProgresoEjercicio): { texto: string; colorClass: string;
 /** Línea de fuerza vs la MEDIA de las sesiones anteriores (hasta 4). */
 function lineaMedia(p: ProgresoEjercicio): { texto: string; colorClass: string; mejora: boolean } | null {
   if (p.fuerzaMedia === null || p.fuerzaPrevias.length < 2) return null
-  const u = p.metrica === 'e1rm' ? 'kg 1RM est.' : 'reps'
+  const u = unidadFuerza(p)
   const n = p.fuerzaPrevias.length
   const diff = p.fuerzaHoy - p.fuerzaMedia
   const abs = Math.round(Math.abs(diff) * 10) / 10
@@ -2201,10 +2016,17 @@ export function ResumenSesion({
     [historialPrevio],
   )
 
+  // Peso corporal del día (Dominadas con lastre / asistidas): el registrado o el de por defecto
+  const registrosPeso = useFitLogStore(useShallow((s) => s.registrosPeso))
+  const pesoCorporalHoy = useMemo(
+    () => pesoCorporalO(crearPesoCorporal(registrosPeso), sesion.fecha),
+    [registrosPeso, sesion.fecha],
+  )
+
   const progresos = useMemo(
-    () => calcularProgresos(completados, historialOrdenado, sesion.id),
+    () => calcularProgresos(completados, historialOrdenado, sesion.id, pesoCorporalHoy),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sesion.id, historialPrevio],
+    [sesion.id, historialPrevio, pesoCorporalHoy],
   )
 
   useEffect(() => {
@@ -2302,7 +2124,7 @@ export function ResumenSesion({
             {/* Tarjetas por ejercicio */}
             {completados.map((ej, ejIdx) => {
               const nombre     = ej.nombreSustituido ?? ej.nombreSnapshot
-              const esAsist    = isAsistencia(nombre)
+              const tipo       = tipoPeso(nombre)
 
               const ultimoHist = historialOrdenado.reduce<SesionEjercicio | null>((acc, ses) => {
                 if (acc) return acc
@@ -2311,14 +2133,13 @@ export function ResumenSesion({
                 ) ?? null
               }, null)
 
-              const maxHist    = ultimoHist ? pesoMax(ultimoHist.series) : null
-              const maxActual  = pesoMax(ej.series)
+              const maxHist    = ultimoHist ? pesoReferencia(ultimoHist.series, tipo) : null
+              const maxActual  = pesoReferencia(ej.series, tipo)
               const diferencia = maxHist !== null && maxActual !== null ? maxActual - maxHist : null
 
               // Para asistencia: mejoró si BAJA el peso (menos ayuda)
-              const diferenciaEsBuena = diferencia !== null && (
-                esAsist ? diferencia < 0 : diferencia > 0
-              )
+              const diferenciaEsBuena = diferencia !== null && maxActual !== null && maxHist !== null &&
+                kgMejor(tipo, maxActual, maxHist)
               const diferenciaEsMala = diferencia !== null && diferencia !== 0 && !diferenciaEsBuena
 
               return (
@@ -2361,12 +2182,8 @@ export function ResumenSesion({
                       const pesoHistNum = histSerie && histSerie.pesoKg !== '' ? Number(histSerie.pesoKg) : null
                       const pesoActNum  = s.pesoKg !== '' ? Number(s.pesoKg) : null
                       // Para asistencia: verde si BAJA; para normal: verde si SUBE
-                      const esBueno = pesoActNum !== null && pesoHistNum !== null && (
-                        esAsist ? pesoActNum < pesoHistNum : pesoActNum > pesoHistNum
-                      )
-                      const esMalo = pesoActNum !== null && pesoHistNum !== null && (
-                        esAsist ? pesoActNum > pesoHistNum : pesoActNum < pesoHistNum
-                      )
+                      const esBueno = pesoActNum !== null && pesoHistNum !== null && kgMejor(tipo, pesoActNum, pesoHistNum)
+                      const esMalo = pesoActNum !== null && pesoHistNum !== null && kgMejor(tipo, pesoHistNum, pesoActNum)
 
                       return (
                         <div key={sIdx} className="px-4 py-2.5 flex items-center gap-3">
@@ -2410,13 +2227,13 @@ export function ResumenSesion({
                     <div className="px-4 py-2 border-t border-zinc-800/60 flex items-center gap-1.5">
                       <span className="text-sm">🏆</span>
                       <span className="text-xs font-bold text-emerald-400">
-                        {esAsist
+                        {tipo === 'asistencia'
                           ? `¡Récord! -${fmtKg(Math.abs(diferencia))}kg de asistencia (menos ayuda 💪)`
                           : `¡Nuevo récord! +${fmtKg(diferencia)}kg respecto al último entreno`}
                       </span>
                     </div>
                   )}
-                  {diferenciaEsMala && diferencia !== null && esAsist && (
+                  {diferenciaEsMala && diferencia !== null && tipo === 'asistencia' && (
                     <div className="px-4 py-2 border-t border-zinc-800/60 flex items-center gap-1.5">
                       <span className="text-sm">📉</span>
                       <span className="text-xs font-bold text-red-400">

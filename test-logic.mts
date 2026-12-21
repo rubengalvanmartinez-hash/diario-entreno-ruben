@@ -10,6 +10,9 @@ import { analizarProgresion, evaluarDeload } from './src/utils/progresion'
 import { calcularIntensidadDias, nivelDeScore, tonoDeScore, CORTES_TONO, crearPesoCorporal, MODELO_INTENSIDAD_VERSION } from './src/utils/intensidad'
 import { decidirSesionActiva, prepararSesionParaCerrar, fusionarHistorial, sesionTieneDatos, sesionTerminada, claveContenidoSesion, HORAS_SESION_ABANDONADA } from './src/utils/cierreSesion'
 import { ColaSync, type OpCola, type OpEjercicio, type OpSesion, type OpCompletar } from './src/services/colaSync'
+import { tipoPeso, cargaEfectiva, kgMejor, pesoCorporalO, PESO_CORPORAL_DEFECTO, FECHA_CAMBIO_DOMINADAS, reclasificarDominadasAsistidas, ultimaAsistidaReclasificada } from './src/utils/asistencia'
+import { getPesoColor, pesoReferencia, fuerzaDe, calcularProgresos, objetivoAlcanzado } from './src/utils/progresoSesion'
+import { procesarDatos, calcularResumen, calcularMejorSerie, recordEjercicio } from './src/utils/tendenciasEjercicio'
 
 let fallos = 0
 function check(desc: string, cond: boolean) {
@@ -144,7 +147,15 @@ const por = (n: string) => analisis.find((a) => a.nombre === n)
 check('Press banca progresando (último = mejor)', por('Press banca')?.estado === 'progresando')
 check('Remo estancado (4 sesiones sin mejorar)', por('Remo')?.estado === 'estancado' && por('Remo')?.sesionesSinMejora === 4)
 check('Curl en regresión (media3 < 93% del mejor)', por('Curl')?.estado === 'regresion')
-check('Dominadas usa métrica reps y progresa', por('Dominadas')?.metrica === 'reps' && por('Dominadas')?.estado === 'progresando')
+check('Dominadas a peso corporal: 1RM con el peso corporal (no reps) y progresa', por('Dominadas')?.metrica === 'e1rm' && por('Dominadas')?.tipo === 'lastre' && por('Dominadas')?.estado === 'progresando')
+check('ejercicio de carga a 0 kg sigue en reps', analizarProgresion(sesionesDe('Plancha lateral', [['2026-07-01', 6, 0], ['2026-07-08', 7, 0], ['2026-08-12', 8, 0], ['2026-08-19', 9, 0]]), '2026-08-23')[0]?.metrica === 'reps')
+// Dominadas: de 0 kg a lastre — antes las sesiones a 0 kg se descartaban y no salía en la lista
+const domLastre = analizarProgresion(sesionesDe('Dominadas', [['2026-07-01', 8, 0], ['2026-07-08', 8, 0], ['2026-07-15', 8, 2.5], ['2026-07-22', 8, 5], ['2026-07-29', 8, 7.5]]), '2026-08-01', 80)[0]
+check('Dominadas 0 → 2,5 → 5 → 7,5 kg de lastre: las 5 sesiones cuentan y progresa', domLastre?.puntos.length === 5 && domLastre.estado === 'progresando' && domLastre.puntos[0].valor === 101.3)
+const domLastreBaja = analizarProgresion(sesionesDe('Dominadas', [['2026-07-01', 8, 10], ['2026-07-08', 8, 10], ['2026-07-15', 8, 10], ['2026-07-22', 8, 0], ['2026-07-29', 8, 0], ['2026-08-05', 8, 0]]), '2026-08-08', 80)[0]
+check('Dominadas: quitar el lastre (10 kg → 0 kg) = regresión', domLastreBaja?.estado === 'regresion')
+const asistProg = analizarProgresion(sesionesDe('Dominadas asistidas', [['2026-07-01', 8, 20], ['2026-07-08', 8, 15], ['2026-07-15', 8, 10], ['2026-07-22', 8, 5]]), '2026-08-01', 80)[0]
+check('Dominadas asistidas: menos ayuda (20 → 5 kg) = progresando', asistProg?.tipo === 'asistencia' && asistProg.estado === 'progresando' && asistProg.puntos[3].valor === 95)
 check('Prensa fuera (solo 2 sesiones)', por('Prensa') === undefined)
 check('orden: regresión antes que estancado', analisis[0].estado === 'regresion' && analisis[1].estado === 'estancado')
 const deload1 = evaluarDeload(analisis, '2026-08-23')
@@ -173,16 +184,16 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   }
   const escalarKg = (h: Sesion[], k: number): Sesion[] => h.map((s) => ({ ...s, ejercicios: s.ejercicios.map((e) => ({ ...e, series: e.series.map((x) => ({ ...x, pesoKg: x.pesoKg === '' ? '' : Number(x.pesoKg) * k })) })) }))
   const calc = (h: Sesion[]) => calcularIntensidadDias(h)
-  // Rutina: [nombre, kg base, reps]. Dominadas = ASISTIDAS (más kg = más fácil)
+  // Rutina: [nombre, kg base, reps]. Dominadas asistidas: más kg = más fácil
   const RUT: Record<1 | 2 | 3, [string, number, number][]> = {
     1: [['Jalón al pecho', 60, 10], ['Peso muerto', 90, 8], ['Remo', 55, 10], ['Bíceps', 25, 10], ['Polea Bíceps', 20, 12]],
     2: [['Press de pecho', 70, 8], ['Press militar', 40, 8], ['Tríceps francés', 25, 10], ['Cruces en polea', 15, 12], ['Hip Thrust', 100, 10]],
-    3: [['Dominadas', 30, 8], ['Pecho inclinado', 22, 10], ['Bíceps martillo', 14, 10], ['Tríceps con soga', 25, 12], ['Vuelos laterales', 8, 12]],
+    3: [['Dominadas asistidas', 30, 8], ['Pecho inclinado', 22, 10], ['Bíceps martillo', 14, 10], ['Tríceps con soga', 25, 12], ['Vuelos laterales', 8, 12]],
   }
   type Opts = { f?: number; series?: number; et?: (i: number, s: number) => SerieSpec[2]; dReps?: number; caida?: number }
   // Sesión de un día: 3 series (reps, reps, reps−caida) al mismo kg; f = factor de carga (asistidas: ayuda / f)
   const tipo = (fecha: string, dia: 1 | 2 | 3, o: Opts = {}) => sesI(fecha, dia, RUT[dia].map(([nombre, kg, reps], i) => {
-    const hoy = nombre === 'Dominadas' ? kg / (o.f ?? 1) : kg * (o.f ?? 1)
+    const hoy = nombre === 'Dominadas asistidas' ? kg / (o.f ?? 1) : kg * (o.f ?? 1)
     const n = o.series ?? 3
     return ejI(nombre, Array.from({ length: n }, (_, s): SerieSpec => [
       Math.max(1, reps + (o.dReps ?? 0) - (s === n - 1 ? (o.caida ?? 1) : 0)), Math.round(hoy * 2) / 2, o.et?.(i, s),
@@ -275,7 +286,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   check('intensidad: sesión duplicada por id se cuenta una vez', dia([...base, sDup, sDup]).sesiones === 1)
 
   // Asistidas: MÁS ayuda = MENOS intensidad (día 3 completo)
-  const asis = (ayuda: number) => dia([...base, sesI(F, 3, [ejI('Dominadas', [[8, ayuda], [8, ayuda], [7, ayuda]]), ...tipo(F, 3).ejercicios.slice(1)])]).score
+  const asis = (ayuda: number) => dia([...base, sesI(F, 3, [ejI('Dominadas asistidas', [[8, ayuda], [8, ayuda], [7, ayuda]]), ...tipo(F, 3).ejercicios.slice(1)])]).score
   const [a35, a30, a25] = [35, 30, 25].map(asis)
   console.log(`   [intensidad] dominadas ayuda 35/30/25 kg → ${a35}/${a30}/${a25}`)
   check('intensidad: dominadas — más asistencia puntúa menos', a35 < a30 && a30 < a25)
@@ -285,7 +296,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const sig = masDias(F, 7)
   const conTypo = sesI(F, 1, [ejI('Jalón al pecho', [[10, 600], [10, 60], [9, 60]]), ...tipo(F, 1).ejercicios.slice(1)])
   check('intensidad: errata 600 kg no contamina el día siguiente', errata(base, conTypo, sig) === errata(base, tipo(F, 1), sig))
-  const d3 = (f: string, ay: number) => sesI(f, 3, [ejI('Dominadas', [[8, ay], [8, 30], [7, 30]]), ...tipo(f, 3).ejercicios.slice(1)])
+  const d3 = (f: string, ay: number) => sesI(f, 3, [ejI('Dominadas asistidas', [[8, ay], [8, 30], [7, 30]]), ...tipo(f, 3).ejercicios.slice(1)])
   const vie = masDias(F, 4), vie2 = masDias(F, 11)
   check('intensidad: errata en asistidas (300 kg) no contamina', dia([...base, d3(vie, 300), d3(vie2, 30)], vie2).score === dia([...base, d3(vie, 30), d3(vie2, 30)], vie2).score)
   // Cambio de máquina (×2 kg): neutro mientras no se confirma; si se repite en la
@@ -345,7 +356,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   // bajar = Muy intenso, 0 kg (sin ayuda) = récord, y nunca "¿error al teclear?"
   {
     const ay = [30, 30, 27.5, 27.5, 25, 25, 22.5, 22.5, 20, 20, 17.5, 17.5, 15, 15, 12.5, 12.5, 10, 10, 7.5, 7.5, 5, 5, 2.5, 2.5, 0, 0]
-    const domin = (f: string, a: number) => sesI(f, 3, [ejI('Dominadas', [[8, a], [8, a], [7, a]]), ...tipo(f, 3).ejercicios.slice(1)])
+    const domin = (f: string, a: number) => sesI(f, 3, [ejI('Dominadas asistidas', [[8, a], [8, a], [7, a]]), ...tipo(f, 3).ejercicios.slice(1)])
     const hA = ay.map((a, i) => domin(masDias(LUNES0, 7 * i), a))
     for (const bw of [null, 78]) {
       const mA = calcularIntensidadDias(hA, { pesoCorporal: () => bw })
@@ -367,6 +378,40 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
     console.log(`   [intensidad] 5 kg → 0 kg con peso registrado: ${a0.score} (repetir 5 kg: ${a5.score})`)
     check('intensidad: primera dominada sin ayuda (con peso registrado) → Muy intenso', a0.nivel === 4 && a0.score > a5.score)
   }
+  // Dominadas con LASTRE (v2.8.2): más kg = más difícil. El lastre sube 2,5 kg
+  // cada 2 semanas desde 0 (peso corporal) → repetir = Intenso, subir destaca
+  {
+    const la = [0, 0, 2.5, 2.5, 5, 5, 7.5, 7.5, 10, 10, 12.5, 12.5, 15, 15]
+    const domL = (f: string, l: number, primera = l) => sesI(f, 3, [ejI('Dominadas', [[8, primera], [8, l], [7, l]]), ...tipo(f, 3).ejercicios.slice(1)])
+    const hL = la.map((l, i) => domL(masDias(LUNES0, 7 * i), l))
+    for (const bw of [null, 78]) {
+      const mL = calcularIntensidadDias(hL, { pesoCorporal: () => bw })
+      const sc = hL.map((s) => mL.get(s.fecha)!)
+      console.log(`   [intensidad] dominadas lastre 0→15 kg (peso ${bw ?? '75 por defecto'}): ${la.map((l, i) => `${l}${i > 0 && la[i - 1] === l ? '=' : ''}→${sc[i].score}`).join(' ')}`)
+      const repiten = sc.filter((_, i) => i > 2 && la[i - 1] === la[i])
+      const suben = sc.filter((_, i) => i > 2 && la[i - 1] < la[i])
+      check(`intensidad: dominadas con lastre (peso ${bw ?? 'por defecto'}) — repetir → Intenso; MÁS lastre destaca ≥ 4 puntos`,
+        repiten.every((v) => v.nivel === 3) && suben.every((v) => v.score >= Math.max(...repiten.map((r) => r.score)) + 4))
+      check(`intensidad: dominadas con lastre (peso ${bw ?? 'por defecto'}) — ninguna semana marcada como errata`, sc.every((v) => !v.notas.some((t) => t.includes('muy por encima'))))
+    }
+    // A peso corporal 6 semanas y el primer día con +5 kg (mismas reps): más intenso, no errata
+    const solo0 = Array.from({ length: 6 }, (_, w) => domL(masDias(LUNES0, 7 * w), 0))
+    const hito = masDias(LUNES0, 42)
+    const l0 = calcularIntensidadDias([...solo0, domL(hito, 0)]).get(hito)!
+    const l5 = calcularIntensidadDias([...solo0, domL(hito, 5)]).get(hito)!
+    const l5menos = calcularIntensidadDias([...solo0, sesI(hito, 3, [ejI('Dominadas', [[6, 5], [6, 5], [5, 5]]), ...tipo(hito, 3).ejercicios.slice(1)])]).get(hito)!
+    console.log(`   [intensidad] 0 kg → +5 kg de lastre: ${l5.score} (repetir 0 kg: ${l0.score}; +5 kg con 2 reps menos: ${l5menos.score})`)
+    check('intensidad: primer día con lastre (+5 kg, mismas reps) → más intenso que repetir a peso corporal y sin nota de errata',
+      l5.score > l0.score && !l5.notas.some((t) => t.includes('muy por encima')))
+    check('intensidad: +5 kg de lastre con 2 reps menos ≈ esfuerzo comparable (no se hunde a Suave)', l5menos.nivel >= 2)
+    // Sin registros de peso = 75 kg (la única constante en kg)
+    const mDef = calcularIntensidadDias(hL), m75 = calcularIntensidadDias(hL, { pesoCorporal: () => 75 })
+    check('intensidad: lastre sin registros de peso = peso corporal 75 kg', [...mDef].every(([f, v]) => m75.get(f)?.score === v.score))
+    // Errata en el lastre (50 en vez de 5) no contamina la sesión siguiente
+    const l1 = masDias(LUNES0, 42), l2 = masDias(LUNES0, 49)
+    const conErrata = [...solo0, domL(l1, 5, 50), domL(l2, 5)], sinErrata = [...solo0, domL(l1, 5), domL(l2, 5)]
+    check('intensidad: errata en el lastre (50 kg) no contamina la sesión siguiente', calcularIntensidadDias(conErrata).get(l2)!.score === calcularIntensidadDias(sinErrata).get(l2)!.score)
+  }
   // Peso corporal: último registro ≤ fecha (orden del store: más reciente primero), nunca uno posterior
   {
     const pc = crearPesoCorporal([
@@ -375,7 +420,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
     check('intensidad: peso corporal = último registro ≤ fecha (ignora 0/NaN, nunca uno posterior)',
       pc('2026-02-15') === null && pc('2026-03-01') === 80 && pc('2026-04-15') === 80 && pc('2026-05-02') === 76)
     // Invariante a escala también con peso corporal (lb ↔ kg)
-    const largoD = [...base, sesI(F, 3, [ejI('Dominadas', [[8, 25], [8, 25], [7, 25]]), ...tipo(F, 3).ejercicios.slice(1)])]
+    const largoD = [...base, sesI(F, 3, [ejI('Dominadas asistidas', [[8, 25], [8, 25], [7, 25]]), ...tipo(F, 3).ejercicios.slice(1)])]
     const m1 = calcularIntensidadDias(largoD, { pesoCorporal: () => 78 })
     check('intensidad: invariante a escala con peso corporal registrado', [2.2046, 0.5].every((k) => {
       const m = calcularIntensidadDias(escalarKg(largoD, k), { pesoCorporal: () => 78 * k })
@@ -472,7 +517,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   // el peso estimado: los cambios de ayuda posteriores puntúan igual que sin la errata
   {
     const ayudas = [30, 30, 30, 30, 25, 25, 35, 30, 20]
-    const dom1 = (f: string, a: number) => sesI(f, 3, [ejI('Dominadas', [[8, a], [8, a], [7, a]]), ...tipo(f, 3).ejercicios.slice(1)])
+    const dom1 = (f: string, a: number) => sesI(f, 3, [ejI('Dominadas asistidas', [[8, a], [8, a], [7, a]]), ...tipo(f, 3).ejercicios.slice(1)])
     const fechas = ayudas.map((_, i) => masDias(LUNES0, 7 * i))
     const limpio = calc(ayudas.map((a, i) => dom1(fechas[i], a)))
     const conErrata = calc(ayudas.map((a, i) => dom1(fechas[i], i === 0 ? 300 : a)))
@@ -493,7 +538,7 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   const actual = { normal: golden(normal), rir2: golden(rir2), flojo: golden(flojo), mejora: golden(mejora), descarga: golden(descarga), extra: golden(extra) }
   const distintos = Object.entries(goldenV2).filter(([k, v]) => actual[k as keyof typeof actual] !== v)
   if (distintos.length > 0) console.log(`   [intensidad] golden cambiados (score/carga/cercanía/volumen): ${distintos.map(([k, v]) => `${k} ${v} → ${actual[k as keyof typeof actual]}`).join(' · ')}`)
-  check(`intensidad: golden del modelo v${MODELO_INTENSIDAD_VERSION} (score y componentes exactos)`, MODELO_INTENSIDAD_VERSION === 2 && distintos.length === 0)
+  check(`intensidad: golden del modelo v${MODELO_INTENSIDAD_VERSION} (score y componentes exactos)`, MODELO_INTENSIDAD_VERSION === 3 && distintos.length === 0)
 
   // Sin datos: sesión sin series válidas → nivel null; día sin entreno no aparece
   check('intensidad: sesión sin series con datos → nivel null', dia([...base, sesI(F, 1, [ejI('Remo', [['', ''], ['', '']])])]).nivel === null)
@@ -507,6 +552,126 @@ check('deload NO si hace >21 días que no se entrenan', deload3.sugerir === fals
   check('tono: los 8 tonos se usan', new Set(tonos).size === 8)
   check('tono: cae dentro de su nivel (nivel = tono/2 + 1)', scores.every((x) => Math.floor(tonoDeScore(x) / 2) + 1 === nivelDeScore(x)))
   check('tono: cortes 15/30/45/60/68/75/88', CORTES_TONO.join('/') === '15/30/45/60/68/75/88' && tonoDeScore(14) === 0 && tonoDeScore(15) === 1 && tonoDeScore(67) === 4 && tonoDeScore(68) === 5 && tonoDeScore(87) === 6 && tonoDeScore(88) === 7)
+}
+
+// ── Qué significan los kg: carga / lastre / asistencia (v2.8.2) ──────────────
+{
+  check('tipoPeso: Dominadas → lastre (también "DOMINADAS " y "Dominada")', tipoPeso('Dominadas') === 'lastre' && tipoPeso('DOMINADAS ') === 'lastre' && tipoPeso('Dominada') === 'lastre')
+  check('tipoPeso: "Dominadas asistidas" / "Dominada con asistencia" → asistencia', tipoPeso('Dominadas asistidas') === 'asistencia' && tipoPeso('Dominada con asistencia') === 'asistencia')
+  check('tipoPeso: el resto → carga', tipoPeso('Jalón al pecho') === 'carga' && tipoPeso('Press de pecho') === 'carga')
+  check('cargaEfectiva: lastre suma, asistencia resta, carga tal cual', cargaEfectiva('lastre', 10, 80) === 90 && cargaEfectiva('asistencia', 10, 80) === 70 && cargaEfectiva('carga', 10, 80) === 10)
+  check('kgMejor: más kg mejor salvo en asistencia', kgMejor('lastre', 5, 0) && kgMejor('carga', 61, 60) && kgMejor('asistencia', 0, 5) && !kgMejor('asistencia', 5, 0))
+  check('pesoCorporalO: registro válido o 75 por defecto', pesoCorporalO(undefined, '2026-01-01') === PESO_CORPORAL_DEFECTO && pesoCorporalO(() => null, 'x') === 75 && pesoCorporalO(() => 0, 'x') === 75 && pesoCorporalO(() => 81, 'x') === 81)
+  check('Dominadas y Dominadas asistidas son ejercicios distintos (ni canónico ni match)',
+    nombreCanonico('Dominadas asistidas') !== nombreCanonico('Dominadas') &&
+    !matchesEjercicio({ ejercicioId: 'hist', nombreSnapshot: 'Dominadas asistidas' }, 'cfg-dom', 'Dominadas') &&
+    !matchesEjercicio({ ejercicioId: 'hist', nombreSnapshot: 'Dominadas' }, 'cfg-x', 'Dominadas asistidas'))
+
+  // Reclasificación del histórico antiguo (antes de FECHA_CAMBIO_DOMINADAS)
+  const serie = (n: number, reps: number, kg: number) => ({ numero: n, reps, pesoKg: kg })
+  const sD = (id: string, fecha: string, kgs: number[], extra: Record<string, unknown> = {}, otros: Sesion['ejercicios'] = []): Sesion => ({
+    id, fecha, dia: 3, tipo: 'normal', sincronizado: true,
+    ejercicios: [{ ejercicioId: 'cfg-dom', nombreSnapshot: 'Dominadas', completado: true, notaSesion: '', series: kgs.map((kg, i) => serie(i + 1, 8, kg)), ...extra }, ...otros],
+  })
+  const nombres = (h: Sesion[]) => h.map((s) => s.ejercicios.map((e) => `${e.nombreSustituido ?? e.nombreSnapshot}:${e.series.map((x) => x.pesoKg).join('/')}`).join('+')).join(' | ')
+  const otro = [{ ejercicioId: 'cfg-pecho', nombreSnapshot: 'Pecho inclinado', completado: true, notaSesion: '', series: [serie(1, 10, 22)] }]
+
+  // 1) Lo normal: ayuda 30 → 20 → 10 → 0 kg (frontera) → lastre 5 → 10
+  const hN = [sD('a', '2026-01-05', [30, 30], {}, otro), sD('b', '2026-02-05', [20, 20]), sD('c', '2026-03-05', [10, 10]), sD('d', '2026-04-05', [0, 0]), sD('e', '2026-05-05', [5, 5]), sD('f', '2026-06-05', [10, 10])]
+  const rN = reclasificarDominadasAsistidas(hN)
+  check('reclasificar: ayuda hasta el primer 0 kg → asistidas; desde ahí, lastre',
+    nombres(rN) === 'Dominadas asistidas:30/30+Pecho inclinado:22 | Dominadas asistidas:20/20 | Dominadas asistidas:10/10 | Dominadas:0/0 | Dominadas:5/5 | Dominadas:10/10')
+  check('reclasificar: id propio para las asistidas (no se comparan con las de lastre)', rN[0].ejercicios[0].ejercicioId === 'cfg-dom~asistidas' && rN[4].ejercicios[0].ejercicioId === 'cfg-dom')
+  check('reclasificar: los demás ejercicios y las sesiones sin cambios quedan intactos (mismo objeto)', rN[0].ejercicios[1] === hN[0].ejercicios[1] && rN[3] === hN[3] && rN[4] === hN[4] && rN[5] === hN[5])
+  check('reclasificar: no modifica el historial original', nombres(hN).startsWith('Dominadas:30/30'))
+  check('reclasificar: aplicarlo dos veces = una', nombres(reclasificarDominadasAsistidas(rN)) === nombres(rN))
+  check('reclasificar: última fecha pasada a asistidas = 2026-03-05', ultimaAsistidaReclasificada(rN) === '2026-03-05')
+  // 2) Nunca llegó a 0 kg: todo lo anterior al cambio se lee como asistencia (limitación documentada)
+  const rSin = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [30]), sD('b', '2026-02-05', [20])])
+  check('reclasificar: sin ninguna sesión a 0 kg → todo asistidas', nombres(rSin) === 'Dominadas asistidas:30 | Dominadas asistidas:20')
+  // 3) Vuelve a usar ayuda después de llegar a 0 kg: se lee como lastre (limitación documentada)
+  const rVuelve = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20]), sD('b', '2026-02-05', [0]), sD('c', '2026-03-05', [10])])
+  check('reclasificar: 0 kg y luego kg otra vez → lastre (la frontera es el primer 0 kg)', nombres(rVuelve) === 'Dominadas asistidas:20 | Dominadas:0 | Dominadas:10')
+  // 4) Sesión frontera mixta: 5 kg de ayuda en la 1ª y las demás sin ayuda → se parte en dos
+  const rMixta = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [10, 10]), sD('b', '2026-02-05', [5, 0, 0]), sD('c', '2026-03-05', [2.5, 2.5])])
+  check('reclasificar: sesión frontera mixta → se parte (sin ayuda = Dominadas, con ayuda = asistidas)',
+    nombres(rMixta) === 'Dominadas asistidas:10/10 | Dominadas:0/0+Dominadas asistidas:5 | Dominadas:2.5/2.5')
+  // 5) Desde el día del cambio no se toca nada (aunque no haya frontera)
+  const rHoy = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20]), sD('b', FECHA_CAMBIO_DOMINADAS, [5]), sD('c', '2026-12-28', [7.5])])
+  check('reclasificar: sesiones desde el día del cambio intactas', nombres(rHoy) === 'Dominadas asistidas:20 | Dominadas:5 | Dominadas:7.5')
+  // 6) Ejercicio sustituido por Dominadas: también cambia el nombre que se muestra
+  const rSust = reclasificarDominadasAsistidas([sD('a', '2026-01-05', [20], { ejercicioId: 'cfg-jalon', nombreSnapshot: 'Jalón al pecho', nombreSustituido: 'Dominadas' })])
+  check('reclasificar: nombreSustituido "Dominadas" → "Dominadas asistidas"', rSust[0].ejercicios[0].nombreSustituido === 'Dominadas asistidas' && rSust[0].ejercicios[0].ejercicioId === 'cfg-jalon~asistidas')
+  // 7) Sin Dominadas con kg → el mismo array; mismo día: el orden lo decide el id
+  const sinDom = [sD('a', '2026-01-05', [0, 0])]
+  check('reclasificar: historial sin Dominadas con kg → mismo array', reclasificarDominadasAsistidas(sinDom)[0] === sinDom[0] && reclasificarDominadasAsistidas([]).length === 0)
+  const rMismoDia = reclasificarDominadasAsistidas([sD('z2', '2026-04-05', [5]), sD('z1', '2026-04-05', [0])])
+  check('reclasificar: dos sesiones el mismo día → orden por id (z1 a 0 kg va antes que z2)', nombres(rMismoDia) === 'Dominadas:5 | Dominadas:0')
+}
+
+// ── Comparativas de la sesión: colores, récords y "Progreso de hoy" (v2.8.2) ──
+{
+  const ult = (...kgs: number[]) => ({ series: kgs.map((pesoKg) => ({ pesoKg })) })
+  check('color kg: Dominadas con lastre 0 → 5 kg = superado', getPesoColor(0, ['5'], ult(0, 0), 'lastre') === 'superado')
+  check('color kg: Dominadas con lastre 5 → 0 kg = bajo', getPesoColor(0, ['0'], ult(5, 5), 'lastre') === 'bajo')
+  check('color kg: asistidas 5 → 0 kg = superado (menos ayuda)', getPesoColor(0, ['0'], ult(5, 5), 'asistencia') === 'superado')
+  check('color kg: asistidas frente a la MENOR ayuda del último entreno', getPesoColor(0, ['7.5'], ult(10, 5), 'asistencia') === 'bajo' && getPesoColor(0, ['2,5'], ult(10, 5), 'asistencia') === 'superado')
+  check('color kg: series 2+ frente a la anterior (lastre sube = superado; asistencia sube = bajo)', getPesoColor(1, ['5', '7.5'], null, 'lastre') === 'superado' && getPesoColor(1, ['5', '7.5'], null, 'asistencia') === 'bajo')
+  check('color kg: en carga 0 kg sigue sin ser un dato (neutro)', getPesoColor(0, ['5'], ult(0), 'carga') === 'neutro' && getPesoColor(0, ['0'], ult(5), 'carga') === 'neutro')
+  check('color kg: campo vacío → neutro', getPesoColor(0, [''], ult(5), 'lastre') === 'neutro')
+
+  const sr = (reps: number | '', pesoKg: number | '') => ({ numero: 1, reps, pesoKg })
+  check('récord kg: lastre = máximo (0 kg cuenta)', pesoReferencia([sr(8, 0), sr(6, 5)], 'lastre') === 5 && pesoReferencia([sr(8, 0)], 'lastre') === 0)
+  check('récord kg: asistencia = la menor ayuda', pesoReferencia([sr(8, 10), sr(6, 0)], 'asistencia') === 0)
+  check('récord kg: carga sin kg → null; lastre sin reps → null', pesoReferencia([sr(8, 0)], 'carga') === null && pesoReferencia([sr('', 5)], 'lastre') === null)
+
+  check('objetivo 🎯: carga y lastre con más kg; asistidas con menos ayuda', objetivoAlcanzado([sr(8, 60)], 60, 'carga') === true && objetivoAlcanzado([sr(8, 5)], 7.5, 'lastre') === false && objetivoAlcanzado([sr(8, 7.5)], 7.5, 'lastre') === true && objetivoAlcanzado([sr(8, 5)], 7.5, 'asistencia') === true && objetivoAlcanzado([sr(8, 10)], 7.5, 'asistencia') === false)
+  check('objetivo 🎯: sin kg apuntados → null (0 kg es dato en lastre, no en carga)', objetivoAlcanzado([sr(8, '')], 5, 'lastre') === null && objetivoAlcanzado([sr(8, 0)], 5, 'carga') === null && objetivoAlcanzado([sr(8, 0)], 5, 'lastre') === false)
+  check('fuerza: Dominadas a peso corporal = 1RM con el peso corporal (no reps)', (() => { const f = fuerzaDe([sr(8, 0)], 'lastre', 80); return f.metrica === 'e1rm' && f.valor === 101.3 && f.pesoTop === 0 })())
+  check('fuerza: lastre suma y asistencia resta al peso corporal', fuerzaDe([sr(6, 10)], 'lastre', 80).valor === 108 && fuerzaDe([sr(6, 10)], 'asistencia', 80).valor === 84)
+  check('fuerza: carga a 0 kg sigue en reps', fuerzaDe([sr(12, 0)], 'carga').metrica === 'reps')
+
+  const ejD = (id: string, nombre: string, series: ReturnType<typeof sr>[]) => ({ ejercicioId: id, nombreSnapshot: nombre, completado: true, notaSesion: '', series })
+  const sesP = (id: string, fecha: string, e: ReturnType<typeof ejD>): Sesion => ({ id, fecha, dia: 3, tipo: 'normal', sincronizado: true, ejercicios: [e] })
+  const prog = (hoy: ReturnType<typeof ejD>, prev: ReturnType<typeof ejD>) => calcularProgresos([hoy], [sesP('prev', '2026-12-14', prev)], 'hoy', 80)[0]
+  const lastre05 = prog(ejD('d', 'Dominadas', [sr(6, 5), sr(6, 5)]), ejD('d', 'Dominadas', [sr(8, 0), sr(8, 0)]))
+  check('progreso: Dominadas de 0 a 5 kg de lastre = escalón nuevo', lastre05?.veredicto === 'escalon' && lastre05.tipo === 'lastre' && lastre05.metrica === 'e1rm')
+  const lastreBaja = prog(ejD('d', 'Dominadas', [sr(8, 0)]), ejD('d', 'Dominadas', [sr(8, 10)]))
+  check('progreso: Dominadas de 10 kg de lastre a 0 kg (mismas reps) = baja', lastreBaja?.veredicto === 'baja' && !lastreBaja.escalonNuevo)
+  const lastreReps = prog(ejD('d', 'Dominadas', [sr(10, 5)]), ejD('d', 'Dominadas', [sr(8, 5)]))
+  check('progreso: mismo lastre y más reps = sube', lastreReps?.veredicto === 'sube')
+  const asist50 = prog(ejD('a', 'Dominadas asistidas', [sr(8, 0)]), ejD('a', 'Dominadas asistidas', [sr(8, 5)]))
+  check('progreso: asistidas de 5 a 0 kg de ayuda = escalón nuevo', asist50?.veredicto === 'escalon' && asist50.esAsistencia)
+  check('progreso: unas asistidas antiguas no se comparan con las Dominadas de hoy',
+    calcularProgresos([ejD('cfg-dom', 'Dominadas', [sr(8, 0)])], [sesP('p', '2026-12-14', ejD('cfg-dom~asistidas', 'Dominadas asistidas', [sr(8, 20)]))], 'hoy', 80).length === 0)
+}
+
+// ── Tendencias por ejercicio: lastre y asistidas (v2.8.2) ────────────────────
+{
+  const sesT = (id: string, fecha: string, nombre: string, series: [number, number][]): Sesion => ({ id, fecha, dia: 3, tipo: 'normal', sincronizado: true,
+    ejercicios: [{ ejercicioId: 'cfg-' + nombre, nombreSnapshot: nombre, completado: true, notaSesion: '', series: series.map(([reps, pesoKg], i) => ({ numero: i + 1, reps, pesoKg })) }] })
+  const hDom = [sesT('1', '2026-10-01', 'Dominadas', [[8, 0], [7, 0]]), sesT('2', '2026-10-08', 'Dominadas', [[6, 5], [6, 5]]), sesT('3', '2026-10-15', 'Dominadas', [[5, 10], [8, 0]])]
+  const pD = procesarDatos(hDom, 'cfg-Dominadas', 'Dominadas', 'lastre', 80)
+  check('tendencias: Dominadas a 0 kg también son puntos (antes se descartaban)', pD.length === 3 && pD[0].pesoMax === 0)
+  check('tendencias: lastre → peso = más lastre; 1RM y volumen con peso corporal + lastre',
+    pD[2].pesoMax === 10 && pD[1].rm1Max === 85 * 1.2 && pD[0].volumen === 8 * 80 + 7 * 80)
+  check('tendencias: en carga 0 kg sigue sin contar', procesarDatos(hDom, 'cfg-Dominadas', 'Dominadas', 'carga').length === 2)
+  const rD = calcularResumen(pD, 'lastre', new Date('2026-10-20T12:00:00Z'))!
+  check('tendencias: mejor lastre 10 kg el 15/10', rD.mejorPeso.valor === 10 && rD.mejorPeso.fecha === '2026-10-15')
+  check('tendencias: mejor serie lastre = 10 kg × 5', JSON.stringify(calcularMejorSerie(hDom, 'cfg-Dominadas', 'Dominadas', 'lastre', 80)) === JSON.stringify({ peso: 10, reps: 5, fecha: '2026-10-15' }))
+  const solo0 = [sesT('a', '2026-10-01', 'Dominadas', [[8, 0]]), sesT('b', '2026-10-08', 'Dominadas', [[10, 0]])]
+  check('tendencias: siempre a peso corporal → mejor serie = 0 kg con más reps', calcularMejorSerie(solo0, 'cfg-Dominadas', 'Dominadas', 'lastre', 80)?.reps === 10)
+  check('tendencias: récord Dominadas a 0 kg existe (antes desaparecía de Personal Records)', recordEjercicio(solo0, 'cfg-Dominadas', 'Dominadas', 'lastre', 80)?.mejorPeso === 0)
+
+  const hAs = [sesT('1', '2026-09-01', 'Dominadas asistidas', [[8, 20]]), sesT('2', '2026-09-20', 'Dominadas asistidas', [[8, 10]]), sesT('3', '2026-10-10', 'Dominadas asistidas', [[8, 5]])]
+  const pA = procesarDatos(hAs, 'x', 'Dominadas asistidas', 'asistencia', 80)
+  const rA = calcularResumen(pA, 'asistencia', new Date('2026-10-20T12:00:00Z'))!
+  check('tendencias: asistidas → "mejor" = la MENOR ayuda (5 kg) y el 1RM sube al bajar la ayuda',
+    rA.mejorPeso.valor === 5 && pA[0].rm1Max < pA[1].rm1Max && pA[1].rm1Max < pA[2].rm1Max)
+  check('tendencias: asistidas — bajar la ayuda es racha y el último mes sale en positivo', rA.racha === 2 && (rA.progresoMes ?? -1) > 0)
+  check('tendencias: récord asistidas = menor ayuda', recordEjercicio(hAs, 'x', 'Dominadas asistidas', 'asistencia', 80)?.mejorPeso === 5)
+  const hCarga = [sesT('1', '2026-09-01', 'Remo', [[10, 50]]), sesT('2', '2026-09-20', 'Remo', [[10, 55], [12, 55]])]
+  check('tendencias: carga igual que antes (máx kg; a igual kg, más reps)', calcularMejorSerie(hCarga, 'cfg-Remo', 'Remo')?.reps === 12 && calcularResumen(procesarDatos(hCarga, 'cfg-Remo', 'Remo'), 'carga')!.mejorPeso.valor === 55)
 }
 
 // ── Cierre de sesión (v2.7.2): sesión colgada tras cerrar la app en el resumen ──
