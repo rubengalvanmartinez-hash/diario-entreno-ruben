@@ -6,42 +6,89 @@ import { useFitLogStore } from '../store/useFitLogStore'
 import { getUsuarioActivo, getIdActivo, actualizarSerieSupabase } from '../services/supabase'
 import { setEdicionEnCurso } from '../hooks/useSupabaseSync'
 import { generarInformePDF } from '../services/pdfReport'
-import type { Ejercicio, EtiquetaSerie, Sesion } from '../types/models'
+import type { EtiquetaSerie, Sesion } from '../types/models'
 import { nombreCanonico, matchesEjercicio } from '../utils/normalizar'
 import { useHistorialRef } from '../hooks/useHistorialRef'
 import { GRUPOS_VISTA, GRUPO_OTROS, grupoDeEjercicio, type GrupoId } from '../utils/gruposMusculares'
 import { ICONO_GRUPO } from '../components/gruposUI'
 import VolumenSemanalCard from '../components/VolumenSemanalCard'
 import ProgresionCard from '../components/ProgresionCard'
+import { crearPesoCorporal } from '../utils/intensidad'
+import { esEjercicioAsistido, pesoCorporalO, tipoPeso, ultimaAsistidaReclasificada, type TipoPeso } from '../utils/asistencia'
+import { ejerciciosActivos, ejerciciosArchivados, nombresSoloArchivados } from '../utils/archivado'
+import {
+  procesarDatos, calcularResumen, calcularMejorSerie, recordEjercicio,
+  type PuntoSesion, type ResumenEjercicio as Resumen,
+} from '../utils/tendenciasEjercicio'
 
 const MESES_ES_CORTO = [
   'Enero','Febrero','Marzo','Abril','Mayo','Junio',
   'Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre',
 ]
 
-// ── Tipos ─────────────────────────────────────────────────────────────────────
+// ── Opciones del selector ────────────────────────────────────────────────────
 
-interface PuntoSesion {
-  fecha:    string
-  fechaISO: string
-  pesoMax:  number
-  repsMax:  number
-  volumen:  number
-  rm1Max:   number
-  etiqueta?: EtiquetaSerie
-  /** Gimnasio de la sesión (undefined = Entrena-T) */
-  gimnasio?: Sesion['gimnasio']
-  pesoMA?:  number
-  rm1MA?:   number
-  repsMA?:  number
+/** Ejercicio elegible en Tendencias: los de la rutina, los archivados y los extra con historial propio */
+interface OpcionEjercicio {
+  id:       string
+  nombre:   string
+  /** "D1", "D2"…, "Archivado" o "Extra" (fuera de rutina) */
+  etiqueta: string
+  dia:      number
+  orden:    number
 }
 
-interface Resumen {
-  mejorPeso:    { valor: number; fecha: string }
-  mejorVolumen: { valor: number; fecha: string }
-  mejor1RM:     { valor: number; fecha: string }
-  progresoMes:  number | null
-  racha:        number
+const PREFIJO_EXTRA = 'extra:'
+const ETIQUETA_ARCHIVADO = 'Archivado'
+
+/** Peso corporal ACTUAL para Dominadas (lastre) y asistidas: el último registro o 75 kg */
+function usePesoCorporalActual(): { kg: number; registrado: boolean } {
+  const registrosPeso = useFitLogStore(useShallow((s) => s.registrosPeso))
+  return useMemo(() => {
+    const pc = crearPesoCorporal(registrosPeso)
+    const hoy = new Date().toISOString().slice(0, 10)
+    return { kg: pesoCorporalO(pc, hoy), registrado: pc(hoy) !== null }
+  }, [registrosPeso])
+}
+
+/**
+ * Rutina + archivados con historial (si el mismo ejercicio sigue activo en otro
+ * día, solo sale el activo: comparten historial) + ejercicios asistidos del historial que no están en la rutina
+ * ("Dominadas asistidas": el histórico antiguo reclasificado y las de
+ * "Ejercicio extra"). Así siguen teniendo su gráfica aunque no estén en ningún día.
+ */
+function useOpcionesEjercicio(historial: Sesion[]): OpcionEjercicio[] {
+  const ejercicios = useFitLogStore(useShallow((s) => s.ejercicios))
+  return useMemo(() => {
+    const rutina: OpcionEjercicio[] = ejerciciosActivos(ejercicios)
+      .sort((a, b) => a.dia - b.dia || a.orden - b.orden)
+      .map((e) => ({ id: e.id, nombre: e.nombre, etiqueta: `D${e.dia}`, dia: e.dia, orden: e.orden }))
+    const porMostrar = nombresSoloArchivados(ejercicios)
+    const archivados: OpcionEjercicio[] = []
+    for (const e of ejerciciosArchivados(ejercicios)) {
+      const clave = nombreCanonico(e.nombre)
+      if (!porMostrar.has(clave)) continue
+      if (!historial.some((s) => s.ejercicios.some((x) => x.completado && matchesEjercicio(x, e.id, e.nombre)))) continue
+      porMostrar.delete(clave) // archivado en dos días: una sola vez
+      archivados.push({ id: e.id, nombre: e.nombre, etiqueta: ETIQUETA_ARCHIVADO, dia: e.dia, orden: e.orden })
+    }
+    const extras = new Map<string, OpcionEjercicio>()
+    for (const ses of historial) for (const e of ses.ejercicios) {
+      const nombre = e.nombreSustituido ?? e.nombreSnapshot
+      if (!nombre || !e.completado || !esEjercicioAsistido(nombre)) continue
+      const clave = nombreCanonico(nombre)
+      if (extras.has(clave) || ejercicios.some((c) => matchesEjercicio(e, c.id, c.nombre))) continue
+      extras.set(clave, { id: PREFIJO_EXTRA + clave, nombre, etiqueta: 'Extra', dia: 99, orden: extras.size })
+    }
+    return [...rutina, ...archivados, ...extras.values()]
+  }, [ejercicios, historial])
+}
+
+/** Cómo llamar a los kg en cada tipo */
+const TEXTO_KG: Record<TipoPeso, { mejor: string; grafica: string; sufijo: string }> = {
+  carga:      { mejor: 'Mejor peso',  grafica: 'Peso máximo',                  sufijo: 'kg' },
+  lastre:     { mejor: 'Más lastre',  grafica: 'Lastre máximo',                sufijo: 'kg lastre' },
+  asistencia: { mejor: 'Menos ayuda', grafica: 'Ayuda mínima (menos = mejor)', sufijo: 'kg ayuda' },
 }
 
 // ── Constantes ────────────────────────────────────────────────────────────────
@@ -55,108 +102,14 @@ const ETIQUETA_LABEL: Record<EtiquetaSerie, string> = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function formatFecha(iso: string): string {
-  const [, mm, dd] = iso.split('-'); return `${dd}/${mm}`
-}
 function fechaCorta(iso: string): string {
   const [y, mm, dd] = iso.split('-'); return `${dd}/${mm}/${y.slice(2)}`
-}
-function epley(peso: number, reps: number): number {
-  return reps <= 1 ? peso : peso * (1 + reps / 30)
-}
-function mediaMovil(datos: number[], n = 3): (number | undefined)[] {
-  return datos.map((_, i) => {
-    if (i < n - 1) return undefined
-    const s = datos.slice(i - n + 1, i + 1)
-    return s.reduce((a, b) => a + b, 0) / n
-  })
 }
 function diasDesdeISO(iso: string): number {
   const hoy = new Date().toISOString().slice(0, 10)
   return Math.round((new Date(hoy).getTime() - new Date(iso).getTime()) / 86_400_000)
 }
 
-
-function procesarDatos(sesiones: Sesion[], ejercicioId: string, nombre: string): PuntoSesion[] {
-  const puntos = sesiones
-    .filter((s) => s.ejercicios.some((e) => matchesEjercicio(e, ejercicioId, nombre) && e.completado))
-    .sort((a, b) => a.fecha.localeCompare(b.fecha))
-    .flatMap((sesion) => {
-      const ej = sesion.ejercicios.find((e) => matchesEjercicio(e, ejercicioId, nombre))
-      if (!ej) return []
-      const val = ej.series.filter(
-        (s) => typeof s.pesoKg === 'number' && s.pesoKg > 0 &&
-               typeof s.reps   === 'number' && s.reps   > 0,
-      )
-      if (val.length === 0) return []
-      const pesoMax = Math.max(...val.map((s) => s.pesoKg as number))
-      const repsMax = Math.max(...val.map((s) => s.reps   as number))
-      const volumen = val.reduce((a, s) => a + (s.reps as number) * (s.pesoKg as number), 0)
-      const rm1Max  = Math.max(...val.map((s) => epley(s.pesoKg as number, s.reps as number)))
-      const serie   = val.find((s) => (s.pesoKg as number) === pesoMax)
-      return [{ fecha: formatFecha(sesion.fecha), fechaISO: sesion.fecha,
-                pesoMax, repsMax, volumen, rm1Max, etiqueta: serie?.etiqueta,
-                ...(sesion.gimnasio ? { gimnasio: sesion.gimnasio } : {}) }]
-    })
-
-  const pesoMA = mediaMovil(puntos.map((p) => p.pesoMax))
-  const rm1MA  = mediaMovil(puntos.map((p) => p.rm1Max))
-  const repsMA = mediaMovil(puntos.map((p) => p.repsMax))
-  return puntos.map((p, i) => ({ ...p, pesoMA: pesoMA[i], rm1MA: rm1MA[i], repsMA: repsMA[i] }))
-}
-
-function calcularResumen(puntos: PuntoSesion[]): Resumen | null {
-  if (puntos.length === 0) return null
-  const idxPeso  = puntos.reduce((b, p, i) => p.pesoMax > puntos[b].pesoMax ? i : b, 0)
-  const idxVol   = puntos.reduce((b, p, i) => p.volumen > puntos[b].volumen  ? i : b, 0)
-  const idx1RM   = puntos.reduce((b, p, i) => p.rm1Max  > puntos[b].rm1Max  ? i : b, 0)
-
-  const hoy  = new Date().toISOString().slice(0, 10)
-  const d30  = new Date(); d30.setDate(d30.getDate() - 30)
-  const d60  = new Date(); d60.setDate(d60.getDate() - 60)
-  const iso30 = d30.toISOString().slice(0, 10)
-  const iso60 = d60.toISOString().slice(0, 10)
-  const mes1  = puntos.filter((p) => p.fechaISO >= iso30 && p.fechaISO <= hoy)
-  const mes2  = puntos.filter((p) => p.fechaISO >= iso60 && p.fechaISO <  iso30)
-  let progresoMes: number | null = null
-  if (mes1.length > 0 && mes2.length > 0) {
-    const avg1 = mes1.reduce((a, p) => a + p.pesoMax, 0) / mes1.length
-    const avg2 = mes2.reduce((a, p) => a + p.pesoMax, 0) / mes2.length
-    if (avg2 > 0) progresoMes = ((avg1 - avg2) / avg2) * 100
-  }
-
-  let racha = 0
-  for (let i = puntos.length - 1; i > 0; i--) {
-    if (puntos[i].pesoMax > puntos[i-1].pesoMax || puntos[i].volumen > puntos[i-1].volumen) racha++
-    else break
-  }
-
-  return {
-    mejorPeso:    { valor: puntos[idxPeso].pesoMax, fecha: puntos[idxPeso].fechaISO },
-    mejorVolumen: { valor: puntos[idxVol].volumen,  fecha: puntos[idxVol].fechaISO  },
-    mejor1RM:     { valor: puntos[idx1RM].rm1Max,   fecha: puntos[idx1RM].fechaISO  },
-    progresoMes,
-    racha,
-  }
-}
-
-function calcularMejorSerie(
-  sesiones: Sesion[], ejercicioId: string, nombre: string,
-): { peso: number; reps: number; fecha: string } | null {
-  let mejor: { peso: number; reps: number; fecha: string } | null = null
-  sesiones.forEach((s) => {
-    const ej = s.ejercicios.find((e) => matchesEjercicio(e, ejercicioId, nombre) && e.completado)
-    if (!ej) return
-    ej.series.forEach((sr) => {
-      if (typeof sr.pesoKg === 'number' && sr.pesoKg > 0 &&
-          typeof sr.reps   === 'number' && sr.reps   > 0 &&
-          (!mejor || sr.pesoKg > mejor.peso)) {
-        mejor = { peso: sr.pesoKg, reps: sr.reps, fecha: s.fecha }
-      }
-    })
-  })
-  return mejor
-}
 
 function calcularDistribucion(
   sesiones: Sesion[], ejercicioId: string, nombre: string,
@@ -407,11 +360,9 @@ export default function TendenciasPage() {
   const ejercicios        = useFitLogStore(useShallow((s) => s.ejercicios))
   const historialSesiones = useHistorialRef()  // kg Entrena-T equivalentes
   const usuario           = getUsuarioActivo()
-  const sorted = useMemo(
-    () => [...ejercicios].sort((a, b) => a.dia - b.dia || a.orden - b.orden),
-    [ejercicios],
-  )
+  const opciones          = useOpcionesEjercicio(historialSesiones)
   const [ejercicioId, setEjercicioId] = useState<string | null>(null)
+  const seleccion = opciones.find((o) => o.id === ejercicioId) ?? null
 
   // PDF state
   const hoy    = new Date()
@@ -421,8 +372,8 @@ export default function TendenciasPage() {
 
 
   useEffect(() => {
-    if (!ejercicioId && sorted.length > 0) setEjercicioId(sorted[0].id)
-  }, [sorted, ejercicioId])
+    if (!ejercicioId && opciones.length > 0) setEjercicioId(opciones[0].id)
+  }, [opciones, ejercicioId])
 
   // Diagnóstico de nombres: detecta discrepancias entre historial y configuración
   useEffect(() => {
@@ -444,7 +395,8 @@ export default function TendenciasPage() {
       const matchExacto = nombresConfig.includes(nh)
       const matchCanon  = canonConfig.includes(nombreCanonico(nh))
       if (!matchExacto && matchCanon) soloNormalizacion.push(nh)
-      if (!matchExacto && !matchCanon) sinMatch.push(nh)
+      // Los asistidos fuera de rutina (Dominadas asistidas) son esperables, no erratas
+      if (!matchExacto && !matchCanon && !esEjercicioAsistido(nh)) sinMatch.push(nh)
     }
 
     console.log('[fitlog] Nombres únicos en historial:', Array.from(nombresHistorial).sort())
@@ -560,14 +512,14 @@ export default function TendenciasPage() {
 
       {/* Selector */}
       <SelectorGrupoMuscular
-        ejercicios={sorted}
+        ejercicios={opciones}
         seleccionado={ejercicioId}
         onSeleccionar={setEjercicioId}
       />
 
       {/* Panel */}
-      {ejercicioId
-        ? <PanelEjercicio ejercicioId={ejercicioId} />
+      {seleccion
+        ? <PanelEjercicio key={seleccion.id} ejercicioId={seleccion.id} nombre={seleccion.nombre} />
         : (
           <div className="flex items-center justify-center px-6 py-12">
             <p className="text-zinc-500 text-sm text-center">
@@ -582,8 +534,9 @@ export default function TendenciasPage() {
 // ── ResumenGeneral ────────────────────────────────────────────────────────────
 
 function ResumenGeneral() {
-  const historial  = useHistorialRef()  // kg Entrena-T equivalentes
-  const ejercicios = useFitLogStore(useShallow((s) => s.ejercicios))
+  const historial    = useHistorialRef()  // kg Entrena-T equivalentes
+  const opciones     = useOpcionesEjercicio(historial)
+  const pesoCorporal = usePesoCorporalActual().kg
   const [panelPR, setPanelPR] = useState<{ id: string; nombre: string } | null>(null)
 
   // Días desde último entrenamiento
@@ -616,27 +569,14 @@ function ResumenGeneral() {
     })
   }, [historial])
 
-  // Personal Records
+  // Personal Records (Dominadas: más lastre, 0 kg incluido; asistidas: menos ayuda)
   const personalRecords = useMemo(() => {
-    return ejercicios
-      .sort((a, b) => a.dia - b.dia || a.orden - b.orden)
-      .flatMap((ej) => {
-        let mejorPeso = 0, mejor1RM = 0, mejorFecha = ''
-        historial.forEach((ses) => {
-          const e = ses.ejercicios.find((e) => matchesEjercicio(e, ej.id, ej.nombre) && e.completado)
-          if (!e) return
-          e.series.forEach((s) => {
-            if (typeof s.pesoKg !== 'number' || typeof s.reps !== 'number') return
-            if (s.pesoKg <= 0 || s.reps <= 0) return
-            const rm = epley(s.pesoKg, s.reps)
-            if (s.pesoKg > mejorPeso) { mejorPeso = s.pesoKg; mejorFecha = ses.fecha }
-            if (rm > mejor1RM) mejor1RM = rm
-          })
-        })
-        if (mejorPeso === 0) return []
-        return [{ ej, mejorPeso, mejor1RM, mejorFecha }]
-      })
-  }, [ejercicios, historial])
+    return opciones.flatMap((ej) => {
+      const tipo = tipoPeso(ej.nombre)
+      const r = recordEjercicio(historial, ej.id, ej.nombre, tipo, pesoCorporal)
+      return r ? [{ ej, tipo, ...r }] : []
+    })
+  }, [opciones, historial, pesoCorporal])
 
   if (historial.length === 0) {
     return (
@@ -715,28 +655,39 @@ function ResumenGeneral() {
             <span className="text-[10px] text-zinc-600 font-semibold uppercase text-right">1RM</span>
             <span />
           </div>
-          {personalRecords.map(({ ej, mejorPeso, mejor1RM, mejorFecha }) => (
+          {personalRecords.map(({ ej, tipo, mejorPeso, mejor1RM, mejorFecha }) => {
+            // Los "Extra" (p. ej. Dominadas asistidas del histórico antiguo) no se editan
+            // aquí: sus series están guardadas bajo el ejercicio original
+            const editable = !ej.id.startsWith(PREFIJO_EXTRA)
+            return (
             <button
               key={ej.id}
-              onClick={() => setPanelPR({ id: ej.id, nombre: ej.nombre })}
-              className="w-full grid grid-cols-[1fr_auto_auto_16px] gap-x-3 items-center px-4 py-3
-                         border-b border-zinc-800/50 last:border-0 active:bg-zinc-800/50 text-left"
+              onClick={editable ? () => setPanelPR({ id: ej.id, nombre: ej.nombre }) : undefined}
+              disabled={!editable}
+              className={[
+                'w-full grid grid-cols-[1fr_auto_auto_16px] gap-x-3 items-center px-4 py-3',
+                'border-b border-zinc-800/50 last:border-0 text-left',
+                editable ? 'active:bg-zinc-800/50' : 'cursor-default',
+              ].join(' ')}
             >
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">{ej.nombre}</p>
                 <p className="text-[11px] text-zinc-600">
-                  Día {ej.dia} · {fechaCorta(mejorFecha)}
+                  {ej.etiqueta === 'Extra' ? 'Fuera de rutina' : ej.etiqueta === ETIQUETA_ARCHIVADO ? ETIQUETA_ARCHIVADO : `Día ${ej.dia}`}
+                  {tipo === 'lastre' ? ' · lastre' : tipo === 'asistencia' ? ' · ayuda (menos = mejor)' : ''}
+                  {' · '}{fechaCorta(mejorFecha)}
                 </p>
               </div>
               <p className="text-sm font-bold text-yellow-400 tabular-nums text-right shrink-0">
-                {mejorPeso} kg
+                {tipo === 'lastre' ? '+' : ''}{mejorPeso} kg
               </p>
               <p className="text-sm font-bold text-purple-400 tabular-nums text-right shrink-0">
                 {mejor1RM.toFixed(1)}
               </p>
-              <ChevronRight size={14} className="text-zinc-600 shrink-0" />
+              {editable ? <ChevronRight size={14} className="text-zinc-600 shrink-0" /> : <span />}
             </button>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>
@@ -1084,19 +1035,21 @@ function PanelHistoricoSeries({
 function SelectorGrupoMuscular({
   ejercicios, seleccionado, onSeleccionar,
 }: {
-  ejercicios: Ejercicio[]
+  ejercicios: OpcionEjercicio[]
   seleccionado: string | null
   onSeleccionar: (id: string) => void
 }) {
-  // Ejercicios por grupo, ordenados alfabéticamente
+  // Ejercicios por grupo, ordenados alfabéticamente (los archivados, al final)
   const porGrupo = useMemo(() => {
-    const m = new Map<GrupoId, Ejercicio[]>()
+    const m = new Map<GrupoId, OpcionEjercicio[]>()
     for (const e of ejercicios) {
       const g = grupoDeEjercicio(e.nombre)
       if (!m.has(g)) m.set(g, [])
       m.get(g)!.push(e)
     }
-    for (const lista of m.values()) lista.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
+    const archivado = (e: OpcionEjercicio) => Number(e.etiqueta === ETIQUETA_ARCHIVADO)
+    for (const lista of m.values())
+      lista.sort((a, b) => archivado(a) - archivado(b) || a.nombre.localeCompare(b.nombre, 'es'))
     return m
   }, [ejercicios])
 
@@ -1182,7 +1135,7 @@ function SelectorGrupoMuscular({
               >
                 {e.nombre}
                 <span className={['text-[10px] font-bold', activo ? 'text-blue-200' : 'text-zinc-600'].join(' ')}>
-                  D{e.dia}
+                  {e.etiqueta}
                 </span>
               </button>
             )
@@ -1197,23 +1150,27 @@ function SelectorGrupoMuscular({
 
 // ── PanelEjercicio ────────────────────────────────────────────────────────────
 
-function PanelEjercicio({ ejercicioId }: { ejercicioId: string }) {
-  const historial  = useHistorialRef()  // kg Entrena-T equivalentes
-  const ejercicios = useFitLogStore(useShallow((s) => s.ejercicios))
-  const nombre     = useMemo(
-    () => ejercicios.find((e) => e.id === ejercicioId)?.nombre ?? '',
-    [ejercicios, ejercicioId],
-  )
+function PanelEjercicio({ ejercicioId, nombre }: { ejercicioId: string; nombre: string }) {
+  const historial    = useHistorialRef()  // kg Entrena-T equivalentes
+  const pc           = usePesoCorporalActual()
+  const pesoCorporal = pc.kg
+  const tipo         = tipoPeso(nombre)
 
-  const { puntos, mejorSerie, distribucion } = useMemo(() => ({
-    puntos:       procesarDatos(historial, ejercicioId, nombre),
-    mejorSerie:   calcularMejorSerie(historial, ejercicioId, nombre),
-    distribucion: calcularDistribucion(historial, ejercicioId, nombre),
-  }), [historial, ejercicioId, nombre])
+  const { puntos, mejorSerie, distribucion, ultimaAsistida } = useMemo(() => ({
+    puntos:         procesarDatos(historial, ejercicioId, nombre, tipo, pesoCorporal),
+    mejorSerie:     calcularMejorSerie(historial, ejercicioId, nombre, tipo, pesoCorporal),
+    distribucion:   calcularDistribucion(historial, ejercicioId, nombre),
+    ultimaAsistida: tipo === 'carga' ? null : ultimaAsistidaReclasificada(historial),
+  }), [historial, ejercicioId, nombre, tipo, pesoCorporal])
+
+  const nota = tipo === 'carga' ? null : (
+    <NotaPesoCorporal tipo={tipo} pesoCorporal={pc} ultimaAsistida={ultimaAsistida} />
+  )
 
   if (puntos.length < 2) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 px-8 py-12 text-center">
+        {nota}
         <div className="size-16 rounded-full bg-zinc-900 flex items-center justify-center">
           <BarChart2 size={32} className="text-zinc-700" />
         </div>
@@ -1225,20 +1182,21 @@ function PanelEjercicio({ ejercicioId }: { ejercicioId: string }) {
     )
   }
 
-  const resumen = calcularResumen(puntos)!
+  const resumen = calcularResumen(puntos, tipo)!
   const totalEsfuerzo = distribucion.fallo + distribucion.rir0 + distribucion.rir1
 
   return (
     <div className="flex flex-col gap-4 px-4 pt-2">
-      <ResumenCards resumen={resumen} mejorSerie={mejorSerie} />
+      {nota}
+      <ResumenCards resumen={resumen} mejorSerie={mejorSerie} tipo={tipo} />
 
-      <GraficaCard titulo="Peso máximo" unidad="kg"
+      <GraficaCard titulo={TEXTO_KG[tipo].grafica} unidad="kg" menosEsMejor={tipo === 'asistencia'}
         tendencia={puntos[puntos.length-1].pesoMax - puntos[0].pesoMax}>
         <SVGLineChart data={puntos} values={puntos.map((p) => p.pesoMax)}
           maValues={puntos.map((p) => p.pesoMA)} color="#3b82f6" unit="kg" />
       </GraficaCard>
 
-      <GraficaCard titulo="1RM estimado (Epley)" unidad="kg"
+      <GraficaCard titulo={tipo === 'carga' ? '1RM estimado (Epley)' : '1RM estimado con tu peso (Epley)'} unidad="kg"
         tendencia={puntos[puntos.length-1].rm1Max - puntos[0].rm1Max}>
         <SVGLineChart data={puntos} values={puntos.map((p) => p.rm1Max)}
           maValues={puntos.map((p) => p.rm1MA)} color="#a855f7" unit="kg" />
@@ -1281,14 +1239,45 @@ function PanelEjercicio({ ejercicioId }: { ejercicioId: string }) {
   )
 }
 
+// ── NotaPesoCorporal ──────────────────────────────────────────────────────────
+// Qué significan los kg en Dominadas / asistidas y desde cuándo (reclasificación)
+
+function NotaPesoCorporal({
+  tipo, pesoCorporal, ultimaAsistida,
+}: {
+  tipo: Exclude<TipoPeso, 'carga'>
+  pesoCorporal: { kg: number; registrado: boolean }
+  ultimaAsistida: string | null
+}) {
+  const peso = `${pesoCorporal.kg} kg${pesoCorporal.registrado ? '' : ' (por defecto: registra tu peso para afinarlo)'}`
+  return (
+    <div className="w-full rounded-2xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-left">
+      <p className="text-xs leading-relaxed text-zinc-400">
+        {tipo === 'lastre'
+          ? <>Los kg son el <span className="font-semibold text-zinc-200">lastre</span> que añades (0 kg = peso corporal): más kg = mejor. El 1RM y el volumen suman tu peso, {peso}.</>
+          : <>Los kg son la <span className="font-semibold text-zinc-200">ayuda</span> de la máquina: menos kg = mejor. El 1RM y el volumen usan tu peso, {peso}, menos la ayuda.</>}
+      </p>
+      {ultimaAsistida && (
+        <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">
+          {tipo === 'lastre'
+            ? <>Tus Dominadas con asistencia hasta el {fechaCorta(ultimaAsistida)} están en «Dominadas asistidas» (fuera de rutina).</>
+            : <>Incluye tus Dominadas con asistencia registradas hasta el {fechaCorta(ultimaAsistida)}.</>}
+        </p>
+      )}
+    </div>
+  )
+}
+
 // ── ResumenCards ──────────────────────────────────────────────────────────────
 
 function ResumenCards({
-  resumen, mejorSerie,
+  resumen, mejorSerie, tipo,
 }: {
   resumen: Resumen
   mejorSerie: { peso: number; reps: number; fecha: string } | null
+  tipo: TipoPeso
 }) {
+  const txt = TEXTO_KG[tipo]
   const { mejorPeso, mejorVolumen, mejor1RM, progresoMes, racha } = resumen
 
   const pColor = progresoMes === null ? 'text-zinc-500'
@@ -1307,7 +1296,7 @@ function ResumenCards({
     <div className="grid grid-cols-2 gap-3">
       <ResumenCard iconoBg="bg-yellow-500/15"
         icono={<Trophy size={15} className="text-yellow-400" />}
-        titulo="Mejor peso" valor={`${mejorPeso.valor} kg`} sub={fechaCorta(mejorPeso.fecha)} />
+        titulo={txt.mejor} valor={`${mejorPeso.valor} ${txt.sufijo}`} sub={fechaCorta(mejorPeso.fecha)} />
 
       <ResumenCard iconoBg="bg-purple-500/15"
         icono={<Zap size={15} className="text-purple-400" />}
@@ -1316,7 +1305,7 @@ function ResumenCards({
       <ResumenCard iconoBg="bg-blue-500/15"
         icono={<Medal size={15} className="text-blue-400" />}
         titulo="Mejor serie"
-        valor={mejorSerie ? `${mejorSerie.peso} kg` : '—'}
+        valor={mejorSerie ? `${mejorSerie.peso} ${txt.sufijo}` : '—'}
         sub={mejorSerie ? `${mejorSerie.reps} reps · ${fechaCorta(mejorSerie.fecha)}` : 'Sin datos'} />
 
       <ResumenCard iconoBg="bg-teal-500/15"
@@ -1361,11 +1350,13 @@ function ResumenCard({
 // ── GraficaCard ───────────────────────────────────────────────────────────────
 
 function GraficaCard({
-  titulo, unidad, tendencia, children,
+  titulo, unidad, tendencia, menosEsMejor = false, children,
 }: {
-  titulo: string; unidad: string; tendencia: number; children: React.ReactNode
+  titulo: string; unidad: string; tendencia: number; menosEsMejor?: boolean; children: React.ReactNode
 }) {
-  const sube = tendencia > 0; const baja = tendencia < 0
+  // sube/baja = mejora/empeora (en la ayuda de las asistidas, bajar es mejorar)
+  const sube = menosEsMejor ? tendencia < 0 : tendencia > 0
+  const baja = menosEsMejor ? tendencia > 0 : tendencia < 0
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
       <div className="flex items-center justify-between px-4 pt-4 pb-2">

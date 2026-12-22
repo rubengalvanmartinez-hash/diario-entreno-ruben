@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import { nanoid } from './nanoid'
 import { DEFAULT_EJERCICIOS } from './defaultData'
+import { archivar, ejerciciosDelDia, restaurar } from '../utils/archivado'
 import {
   type DiaId,
   type Ejercicio,
@@ -132,6 +133,10 @@ export interface FitLogActions {
   agregarEjercicio: (datos: Omit<Ejercicio, 'id' | 'orden'>) => void
   actualizarEjercicio: (id: string, cambios: Partial<Omit<Ejercicio, 'id'>>) => void
   eliminarEjercicio: (id: string) => void
+  /** Lo saca de la rutina sin borrarlo: conserva id, notas, imagen e historial */
+  archivarEjercicio: (id: string) => void
+  /** Devuelve un archivado a su día */
+  restaurarEjercicio: (id: string) => void
   moverEjercicio: (id: string, nuevoDia: DiaId) => void
   reordenarEjercicios: (dia: DiaId, ordenIds: string[]) => void
   setSeriesGlobalesPorDefecto: (n: 3 | 4) => void
@@ -297,9 +302,7 @@ export const useFitLogStore = create<FitLogStore>()(
 
       iniciarSesion(dia) {
         const { ejercicios } = get()
-        const ejerciciosDia = ejercicios
-          .filter((e) => e.dia === dia)
-          .sort((a, b) => a.orden - b.orden)
+        const ejerciciosDia = ejerciciosDelDia(ejercicios, dia)
 
         const sesionEjercicios: SesionEjercicio[] = ejerciciosDia.map(crearSesionEjercicio)
 
@@ -603,6 +606,14 @@ export const useFitLogStore = create<FitLogStore>()(
         set((s) => ({ ejercicios: s.ejercicios.filter((e) => e.id !== id) }))
       },
 
+      archivarEjercicio(id) {
+        set((s) => ({ ejercicios: archivar(s.ejercicios, id) }))
+      },
+
+      restaurarEjercicio(id) {
+        set((s) => ({ ejercicios: restaurar(s.ejercicios, id) }))
+      },
+
       moverEjercicio(id, nuevoDia) {
         set((s) => {
           const ordenMax = Math.max(
@@ -799,9 +810,7 @@ export const useFitLogStore = create<FitLogStore>()(
 // ---------------------------------------------------------------------------
 
 export const selectEjerciciosPorDia = (dia: DiaId) => (s: FitLogStore) =>
-  s.ejercicios
-    .filter((e) => e.dia === dia)
-    .sort((a, b) => a.orden - b.orden)
+  ejerciciosDelDia(s.ejercicios, dia)
 
 export const selectEjercicioActivoActual = (s: FitLogStore): SesionEjercicio | null =>
   s.sesionActiva?.ejercicios[s.indiceEjercicioActual] ?? null

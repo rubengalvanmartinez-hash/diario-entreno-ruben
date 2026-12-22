@@ -9,9 +9,14 @@
  * texto; las sparklines usan un único azul de serie y el texto tokens de texto.
  */
 import { useMemo, useState } from 'react'
+import { useShallow } from 'zustand/shallow'
 import { Activity, TrendingUp, TrendingDown, Minus, PauseCircle, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react'
 import { useHistorialRef } from '../hooks/useHistorialRef'
 import { analizarProgresion, evaluarDeload, type AnalisisEjercicio, type EstadoProgresion } from '../utils/progresion'
+import { useFitLogStore } from '../store/useFitLogStore'
+import { crearPesoCorporal } from '../utils/intensidad'
+import { pesoCorporalO } from '../utils/asistencia'
+import { nombresSoloArchivados } from '../utils/archivado'
 import { ICONO_GRUPO } from './gruposUI'
 
 const VISIBLES = 6
@@ -28,7 +33,16 @@ export default function ProgresionCard() {
   const [verTodos, setVerTodos] = useState(false)
   const [filtro, setFiltro] = useState<EstadoProgresion | null>(null)
 
-  const analisis = useMemo(() => analizarProgresion(historial), [historial])
+  const registrosPeso = useFitLogStore(useShallow((s) => s.registrosPeso))
+  const ejercicios    = useFitLogStore(useShallow((s) => s.ejercicios))
+  // Dominadas/asistidas: 1RM con el peso corporal ACTUAL (el mismo para todas las sesiones)
+  // Sin los archivados: ya no se hacen, no deben salir "estancados" ni pedir descarga
+  const analisis = useMemo(() => {
+    const hoy = new Date().toISOString().slice(0, 10)
+    const archivados = nombresSoloArchivados(ejercicios)
+    return analizarProgresion(historial, hoy, pesoCorporalO(crearPesoCorporal(registrosPeso), hoy))
+      .filter((a) => !archivados.has(a.clave))
+  }, [historial, registrosPeso, ejercicios])
   const deload   = useMemo(() => evaluarDeload(analisis), [analisis])
 
   if (analisis.length === 0) return null
@@ -111,7 +125,7 @@ export default function ProgresionCard() {
 
 function FilaEjercicio({ a }: { a: AnalisisEjercicio }) {
   const cfg = ESTADO_CFG[a.estado]
-  const unidad = a.metrica === 'e1rm' ? 'kg 1RM' : 'reps'
+  const unidad = a.metrica === 'reps' ? 'reps' : a.tipo === 'carga' ? 'kg 1RM' : 'kg 1RM con tu peso'
   return (
     <li className="flex items-center gap-2.5 rounded-xl px-2 py-2">
       <span className="size-5 shrink-0 text-zinc-600" title={a.grupo} aria-hidden>{ICONO_GRUPO[a.grupo]}</span>

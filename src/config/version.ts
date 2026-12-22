@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.8.1'
+export const APP_VERSION = '2.9.0'
 
 export type TipoCambio = 'mayor' | 'media' | 'menor'
 
@@ -10,6 +10,35 @@ export interface EntradaChangelog {
 }
 
 export const CHANGELOG: EntradaChangelog[] = [
+  {
+    version: '2.9.0',
+    fecha: '22/12/2026',
+    tipo: 'media',
+    cambios: [
+      'NUEVO: ARCHIVAR ejercicios de la rutina. Ajustes → Ejercicios por día → "Archivar": deja de salir en la rutina, en el entrenamiento parcial y en "Añadir ejercicio a esta sesión", pero no se borra nada (nombre, notas, imagen e historial). Se puede deshacer al momento',
+      'Ajustes → "Archivados" (debajo del Día 3): cuántos entrenos tiene cada uno y el último, "Restaurar" para devolverlo a su día (a su sitio, o al final si has reordenado) y eliminar del todo con doble toque',
+      'Tendencias: los archivados conservan su gráfica y su Personal Record, marcados "Archivado" y al final de su grupo. En la tarjeta Progresión no salen: un ejercicio que ya no haces no debe aparecer "estancado" ni pedir una descarga',
+      'El archivado se guarda en Supabase sin tocar la base de datos, así que se mantiene al volver a iniciar sesión o en otro móvil',
+      'BUG: al cambiar varios ejercicios seguidos en Ajustes, los guardados en Supabase podían cruzarse y quedarse la versión antigua. Ahora van en fila',
+      'BUG: si un admin cambiaba un ejercicio en Ajustes mientras veía el perfil de otro usuario, se guardaba con el id del admin y se borraba la rutina del admin en Supabase. Ahora se guarda en el perfil que se está viendo',
+      '17 tests nuevos (311 en total)',
+    ],
+  },
+  {
+    version: '2.8.2',
+    fecha: '21/12/2026',
+    tipo: 'menor',
+    cambios: [
+      'BUG: en Dominadas subir de peso no contaba como mejora (salía en rojo o como bajada). Las Dominadas se trataban como ASISTIDAS (más kg = más ayuda = peor). Ahora son Dominadas con LASTRE: los kg son el peso que te añades al cuerpo, 0 kg es a peso corporal y más kg = mejor en todas partes: colores de los kg durante la sesión, "⬆️ ¡Más lastre!" y récords en el resumen, Progresión, Tendencias y mapa de intensidad',
+      'NUEVO ejercicio "Dominadas asistidas", fuera de cualquier rutina: Rutina → Ejercicio extra → atajo "Dominadas asistidas". Ahí los kg son la AYUDA de la máquina y menos = mejor (también el peso objetivo 🎯: se alcanza al bajar la ayuda). Si usas la máquina de asistencia, apúntalas así y no como "Dominadas" (cualquier ejercicio cuyo nombre diga "asistida(s)" o "con asistencia" funciona igual; "sin asistencia" cuenta como lastre)',
+      'Histórico antiguo: no se borra ni se modifica nada. Solo al analizar, tus Dominadas anteriores a hoy con kg hasta la primera sesión en que hiciste alguna serie a 0 kg (o con el kg en blanco y reps, sin ninguna serie con kg ese día) se leen como "Dominadas asistidas" (con su propia gráfica en Tendencias, marcada "Extra"); desde esa sesión los kg ya son lastre. En Tendencias se indica hasta qué fecha se ha aplicado. Si nunca llegaste a 0 kg todo lo anterior se lee como asistencia, y si volviste a usar ayuda después de llegar a 0 kg se lee como lastre',
+      'Fuerza de Dominadas y asistidas con tu peso: 1RM estimado con la carga real (tu peso + lastre, o tu peso − ayuda), así 0 kg y con lastre van en la misma escala. Usa tu último peso registrado (75 kg si no hay registros) y el mismo para todas las sesiones: un cambio de peso corporal no fabrica progresos',
+      'Progresión: las Dominadas a peso corporal ya no se miden por repeticiones sino por 1RM con tu peso, y al empezar a meter lastre las sesiones a 0 kg ya no se descartan (antes la tarjeta podía quedarse sin datos). Las asistidas que bajan la ayuda salen progresando, no en regresión',
+      'Tendencias: las Dominadas a 0 kg cuentan en las gráficas y en Personal Records (antes desaparecían); en asistidas las tarjetas dicen "Menos ayuda" y la gráfica "Ayuda mínima (menos = mejor)", con la tendencia en verde al bajar la ayuda',
+      'También con el sentido correcto en asistidas: las flechas del "Último entreno" (verde = mejor), el informe de un día antiguo desde el Historial (antes una sesión antigua con asistencia salía como "Primera vez") y el informe PDF mensual (mejor = menos ayuda; las Dominadas a 0 kg cuentan)',
+      '67 tests nuevos (294 en total): reclasificación (lo normal, sin ninguna sesión a 0 kg, vuelta a la ayuda, sesión frontera mixta, idempotencia, día del cambio), colores, récords y peso objetivo 🎯 de la sesión, progreso de hoy, progresión, Tendencias y mapa de intensidad con lastre. Con la reclasificación, el mapa de intensidad de un año de prueba da exactamente lo mismo que antes',
+    ],
+  },
   {
     version: '2.8.1',
     fecha: '19/12/2026',

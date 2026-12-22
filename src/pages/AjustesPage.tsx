@@ -3,10 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import {
   ChevronUp, ChevronDown, Trash2, Plus, ImagePlus,
   X, LogOut, FileSpreadsheet, RefreshCw, CheckCircle2, AlertCircle, ChevronRight, Users, Database, MapPin,
+  Archive, ArchiveRestore,
 } from 'lucide-react'
 import { useShallow } from 'zustand/shallow'
 import { useFitLogStore } from '../store/useFitLogStore'
-import { getUsuarioActivo, cerrarSesionLocal, sincronizarEjerciciosUsuario, supabase, forzarSincronizacionPendientes, getRubenUUID, cargarDatosUsuario, asegurarUsuarioRuben, setEquivalenciaSync } from '../services/supabase'
+import { getUsuarioActivo, getIdActivo, cerrarSesionLocal, sincronizarEjerciciosUsuario, supabase, forzarSincronizacionPendientes, getRubenUUID, cargarDatosUsuario, asegurarUsuarioRuben, setEquivalenciaSync } from '../services/supabase'
 import { flushQueue, hayOpsDeSesion } from '../services/syncQueue'
 import {
   iniciarSesionGoogle,
@@ -17,7 +18,9 @@ import {
 } from '../services/googleSheets'
 import { guardarImagen, obtenerImagen, eliminarImagen } from '../services/imageDB'
 import type { DiaId, Ejercicio, Sesion, RegistroPeso, RegistroComposicion, PerfilCorporal } from '../types/models'
-import { normalizarNombre, nombreCanonico } from '../utils/normalizar'
+import { normalizarNombre, nombreCanonico, matchesEjercicio } from '../utils/normalizar'
+import { ejerciciosArchivados, ejerciciosDelDia, nombresSoloArchivados } from '../utils/archivado'
+import { useHistorialRef } from '../hooks/useHistorialRef'
 import { factorDesdePareja, aGimnasio, redondearPeso } from '../utils/equivalencias'
 import { APP_VERSION, CHANGELOG } from '../config/version'
 
@@ -36,10 +39,12 @@ export default function AjustesPage() {
   const syncMounted = useRef(false)
   useEffect(() => {
     if (!syncMounted.current) { syncMounted.current = true; return }
-    if (!usuarioActivo) return
-    const uid = esRuben ? getRubenUUID() : usuarioActivo.id
+    // Perfil activo: si un admin está viendo a otro usuario, el store tiene los ejercicios
+    // de ESE usuario; guardarlos con el id del admin borraba la rutina del admin en Supabase
+    const uid = getIdActivo()
+    if (!uid) return
     sincronizarEjerciciosUsuario(uid, ejercicios).catch(console.error)
-  }, [ejercicios]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ejercicios])
 
   const handleCambiarUsuario = () => {
     cerrarSesionLocal()
@@ -66,6 +71,7 @@ export default function AjustesPage() {
       <section className="flex flex-col gap-5">
         <SectionLabel>Ejercicios por día</SectionLabel>
         {DIAS.map((dia) => <SeccionDia key={dia} dia={dia} />)}
+        <SeccionArchivados />
       </section>
 
       <section className="flex flex-col gap-3">
@@ -147,13 +153,14 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 function SeccionDia({ dia }: { dia: DiaId }) {
   const [abierto, setAbierto] = useState(false)
 
-  const ejercicios = useFitLogStore(
-    useShallow((s) =>
-      s.ejercicios.filter((e) => e.dia === dia).sort((a, b) => a.orden - b.orden),
-    ),
-  )
+  const ejercicios = useFitLogStore(useShallow((s) => ejerciciosDelDia(s.ejercicios, dia)))
+  // Último archivado desde aquí (para avisar y poder deshacer), mientras siga archivado
+  const [idArchivado, setIdArchivado] = useState<string | null>(null)
+  const recienArchivado = useFitLogStore((s) => s.ejercicios.find((e) => e.id === idArchivado && e.archivado))
   const agregarEjercicio     = useFitLogStore((s) => s.agregarEjercicio)
   const eliminarEjercicio    = useFitLogStore((s) => s.eliminarEjercicio)
+  const archivarEjercicio    = useFitLogStore((s) => s.archivarEjercicio)
+  const restaurarEjercicio   = useFitLogStore((s) => s.restaurarEjercicio)
   const reordenarEjercicios  = useFitLogStore((s) => s.reordenarEjercicios)
   const seriesGlobales       = useFitLogStore((s) => s.seriesGlobalesPorDefecto)
 
@@ -199,6 +206,20 @@ function SeccionDia({ dia }: { dia: DiaId }) {
       {/* Contenido desplegable */}
       {abierto && (
         <div className="flex flex-col gap-2 px-3 pt-3 pb-3 border-t border-zinc-800 bg-zinc-950/40">
+          {recienArchivado && (
+            <div role="status" className="flex items-center gap-3 rounded-xl bg-zinc-800 px-3 py-2.5">
+              <p className="flex-1 min-w-0 text-xs text-zinc-300 leading-snug">
+                <span className="font-bold text-white">{recienArchivado.nombre}</span> archivado.
+                Lo tienes en «Archivados», debajo del Día 3.
+              </p>
+              <button
+                onClick={() => restaurarEjercicio(recienArchivado.id)}
+                className="shrink-0 text-xs font-bold text-blue-400 px-2 py-1 active:text-blue-300"
+              >
+                Deshacer
+              </button>
+            </div>
+          )}
           {ejercicios.map((ej, idx) => (
             <EjercicioCard
               key={ej.id}
@@ -207,6 +228,7 @@ function SeccionDia({ dia }: { dia: DiaId }) {
               isLast={idx === ejercicios.length - 1}
               onMoverArriba={() => handleMover(ej.id, 'arriba')}
               onMoverAbajo={() => handleMover(ej.id, 'abajo')}
+              onArchivar={() => { archivarEjercicio(ej.id); setIdArchivado(ej.id) }}
               onEliminar={() => eliminarEjercicio(ej.id)}
             />
           ))}
@@ -225,7 +247,125 @@ function SeccionDia({ dia }: { dia: DiaId }) {
   )
 }
 
-// ── EjercicioCard ─────────────────────────────────────────────────────────────
+// ── SeccionArchivados ─────────────────────────────────────────────────────────
+
+/** Ejercicios fuera de la rutina pero conservados: restaurar o borrar del todo */
+function SeccionArchivados() {
+  const [abierto, setAbierto] = useState(false)
+  const archivados = useFitLogStore(useShallow((s) => ejerciciosArchivados(s.ejercicios)))
+  const historial  = useHistorialRef()
+
+  // Entrenos y última fecha de cada archivado (mismo criterio que Tendencias)
+  const registro = useMemo(() => {
+    const m = new Map<string, { entrenos: number; ultima: string }>()
+    for (const e of archivados) {
+      const fechas = historial
+        .filter((s) => s.ejercicios.some((x) => x.completado && !x.saltado && matchesEjercicio(x, e.id, e.nombre)))
+        .map((s) => s.fecha)
+        .sort()
+      m.set(e.id, { entrenos: fechas.length, ultima: fechas[fechas.length - 1] ?? '' })
+    }
+    return m
+  }, [archivados, historial])
+
+  if (archivados.length === 0) return null
+
+  return (
+    <div className="rounded-2xl border border-zinc-800 overflow-hidden">
+      <button
+        onClick={() => setAbierto((v) => !v)}
+        aria-expanded={abierto}
+        className="w-full flex items-center gap-3 px-4 py-3.5 bg-zinc-900 active:bg-zinc-800/80 transition-colors"
+      >
+        <span className="size-6 rounded-full bg-zinc-800 flex items-center justify-center shrink-0">
+          <Archive size={13} className="text-zinc-400" />
+        </span>
+        <span className="font-bold text-white flex-1 text-left">Archivados</span>
+        <span className="text-xs text-zinc-500">
+          {archivados.length} ejercicio{archivados.length !== 1 ? 's' : ''}
+        </span>
+        {abierto
+          ? <ChevronUp size={16} className="text-zinc-400 shrink-0" />
+          : <ChevronDown size={16} className="text-zinc-400 shrink-0" />
+        }
+      </button>
+
+      {abierto && (
+        <div className="flex flex-col gap-2 px-3 pt-3 pb-3 border-t border-zinc-800 bg-zinc-950/40">
+          <p className="text-xs text-zinc-500 leading-relaxed px-1">
+            No salen en la rutina, pero conservan todo su historial: lo tienes en Tendencias.
+          </p>
+          {archivados.map((ej) => (
+            <ArchivadoRow key={ej.id} ejercicio={ej} {...registro.get(ej.id)!} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ArchivadoRow({
+  ejercicio, entrenos, ultima,
+}: {
+  ejercicio: Ejercicio
+  entrenos: number
+  ultima: string
+}) {
+  const restaurarEjercicio = useFitLogStore((s) => s.restaurarEjercicio)
+  const eliminarEjercicio  = useFitLogStore((s) => s.eliminarEjercicio)
+  const [confirmar, setConfirmar] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
+
+  const handleEliminar = () => {
+    if (timer.current) clearTimeout(timer.current)
+    if (!confirmar) {
+      setConfirmar(true)
+      timer.current = setTimeout(() => setConfirmar(false), 3000)
+      return
+    }
+    eliminarImagen(ejercicio.id)
+    eliminarEjercicio(ejercicio.id)
+  }
+
+  return (
+    <div className="bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3 flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-semibold text-white truncate">{ejercicio.nombre}</p>
+          <p className="text-xs text-zinc-500">
+            {DIA_NOMBRE[ejercicio.dia]}
+            {entrenos > 0
+              ? ` · ${entrenos} entreno${entrenos !== 1 ? 's' : ''} · último ${fmtFechaIA(ultima)}`
+              : ' · sin entrenos'}
+          </p>
+        </div>
+        <button
+          onClick={() => restaurarEjercicio(ejercicio.id)}
+          className="flex items-center gap-1.5 shrink-0 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-bold text-zinc-200 active:bg-zinc-700"
+        >
+          <ArchiveRestore size={14} />
+          Restaurar
+        </button>
+        <button
+          onClick={handleEliminar}
+          className={[
+            'size-9 flex items-center justify-center rounded-xl shrink-0 transition-colors',
+            confirmar ? 'bg-red-500/15 text-red-400' : 'text-zinc-600 active:bg-zinc-800',
+          ].join(' ')}
+          aria-label={confirmar ? `Confirmar eliminación de ${ejercicio.nombre}` : `Eliminar ${ejercicio.nombre}`}
+        >
+          <Trash2 size={17} />
+        </button>
+      </div>
+      {confirmar && (
+        <p className="text-xs text-red-400/80">
+          Toca de nuevo para eliminarlo del todo (dejará de salir en Tendencias)
+        </p>
+      )}
+    </div>
+  )
+}
 
 // ── ModalElegirEjercicio ──────────────────────────────────────────────────────
 
@@ -246,6 +386,7 @@ function ModalElegirEjercicio({
   const nombresUnicos = useMemo(() => {
     const config = new Map<string, string>()
     for (const e of todosEjercicios) config.set(nombreCanonico(e.nombre), e.nombre)
+    const archivados = nombresSoloArchivados(todosEjercicios)
     const soloHistorial = new Map<string, string>()
     for (const ses of historial) for (const ej of ses.ejercicios) {
       const n = (ej.nombreSustituido ?? ej.nombreSnapshot ?? '').trim()
@@ -254,8 +395,8 @@ function ModalElegirEjercicio({
       if (!config.has(k) && !soloHistorial.has(k)) soloHistorial.set(k, n)
     }
     return [
-      ...[...config.values()].map((nombre) => ({ nombre, historial: false })),
-      ...[...soloHistorial.values()].map((nombre) => ({ nombre, historial: true })),
+      ...[...config].map(([clave, nombre]) => ({ nombre, marca: archivados.has(clave) ? 'archivado' : '' })),
+      ...[...soloHistorial.values()].map((nombre) => ({ nombre, marca: 'historial' })),
     ].sort((a, b) => a.nombre.localeCompare(b.nombre))
   }, [todosEjercicios, historial])
 
@@ -301,7 +442,7 @@ function ModalElegirEjercicio({
                   <span className="text-sm font-semibold text-blue-400">+ Añadir nombre nuevo</span>
                 </button>
               </li>
-              {nombresUnicos.map(({ nombre, historial: esHist }) => (
+              {nombresUnicos.map(({ nombre, marca }) => (
                 <li key={nombre}>
                   <button
                     onClick={() => onElegir(nombre)}
@@ -310,10 +451,10 @@ function ModalElegirEjercicio({
                   >
                     <span className="text-sm text-white truncate">{nombre}</span>
                     <span className="flex items-center gap-2 shrink-0">
-                      {esHist && (
+                      {marca && (
                         <span className="text-[10px] uppercase tracking-wide text-amber-400/90
                                          border border-amber-500/30 rounded-full px-2 py-0.5">
-                          historial
+                          {marca}
                         </span>
                       )}
                       <ChevronRight size={16} className="text-zinc-600" />
@@ -337,6 +478,7 @@ function EjercicioCard({
   isLast,
   onMoverArriba,
   onMoverAbajo,
+  onArchivar,
   onEliminar,
 }: {
   ejercicio: Ejercicio
@@ -344,6 +486,7 @@ function EjercicioCard({
   isLast: boolean
   onMoverArriba: () => void
   onMoverAbajo: () => void
+  onArchivar: () => void
   onEliminar: () => void
 }) {
   const actualizarEjercicio = useFitLogStore((s) => s.actualizarEjercicio)
@@ -469,7 +612,8 @@ function EjercicioCard({
       {/* Confirm delete hint */}
       {confirmDelete && (
         <p className="text-xs text-red-400/80 px-1 -mt-1">
-          Toca de nuevo para confirmar el borrado
+          Toca de nuevo para eliminarlo del todo (dejará de salir en Tendencias).
+          Si solo quieres quitarlo de la rutina, usa «Archivar».
         </p>
       )}
 
@@ -486,6 +630,15 @@ function EjercicioCard({
             {DIA_NOMBRE[d]}
           </button>
         ))}
+        <button
+          onClick={onArchivar}
+          className="ml-auto flex items-center gap-1.5 rounded-full border border-zinc-700 px-3 py-1 text-xs
+                     font-semibold text-zinc-300 active:bg-zinc-800"
+          aria-label={`Archivar ${ejercicio.nombre}`}
+        >
+          <Archive size={13} />
+          Archivar
+        </button>
       </div>
 
       {/* Row 2: imagen */}

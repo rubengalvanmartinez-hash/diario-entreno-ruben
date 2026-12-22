@@ -20,13 +20,20 @@
  * Propiedades garantizadas (ver test-logic.mts):
  *  - CAUSAL: un día solo depende de él y de días anteriores → el color de un
  *    día no cambia al mirar otro rango ni al añadir sesiones posteriores.
- *  - Autocalibrado por perfil: ninguna constante en kg (invariante a escala).
+ *  - Autocalibrado por perfil: ninguna constante en kg (invariante a escala),
+ *    salvo el peso corporal por defecto del lastre sin registros de peso.
  *  - Primera vez de un ejercicio → contribución neutra (0,65), encogida hacia
  *    neutro mientras haya < 3 sesiones previas.
- *  - Asistidos (Dominadas): carga efectiva = peso corporal − ayuda, y 0 kg es
- *    "sin ayuda" (la primera dominada sin ayuda es un récord). Peso corporal =
- *    el registrado (último ≤ fecha) o, sin registros, 2 × la ayuda máxima usada
- *    (vista en ≥ 2 sesiones; si la ayuda de partida fue pequeña, se queda corta).
+ *  - Lastre (Dominadas, v3): carga efectiva = peso corporal + lastre, y 0 kg es
+ *    a peso corporal, en continuidad (pasar de 0 kg a lastre es subir carga).
+ *    Peso corporal = el registrado (último ≤ fecha) o, sin registros,
+ *    PESO_CORPORAL_DEFECTO (75 kg): la ÚNICA constante en kg del modelo; solo
+ *    cambia la magnitud, no el sentido (más lastre = más carga).
+ *  - Asistidos ("Dominadas asistidas"; hasta v2, todas las Dominadas): carga
+ *    efectiva = peso corporal − ayuda, y 0 kg es "sin ayuda" (la primera
+ *    dominada sin ayuda es un récord). Peso corporal = el registrado (último ≤
+ *    fecha) o, sin registros, 2 × la ayuda máxima usada (vista en ≥ 2 sesiones;
+ *    si la ayuda de partida fue pequeña, se queda corta).
  *  - Series > 1,5× la referencia = errata probable → neutras y no contaminan
  *    la referencia. Si son al menos la mitad de las series pesadas del ejercicio
  *    y en la SIGUIENTE sesión vuelve a pasar a nivel parecido, es un cambio de
@@ -48,10 +55,11 @@
  */
 import type { GimnasioId, Sesion } from '../types/models'
 import { GIMNASIO_REFERENCIA, serieConDatos } from '../types/models'
-import { nombreCanonico, normalizarNombre } from './normalizar'
+import { nombreCanonico } from './normalizar'
+import { esEjercicioAsistido, esEjercicioLastre, PESO_CORPORAL_DEFECTO } from './asistencia'
 
 /** Versión del modelo: sube con cada cambio que altera los scores (ver tests golden). */
-export const MODELO_INTENSIDAD_VERSION = 2
+export const MODELO_INTENSIDAD_VERSION = 3
 
 // ── Niveles ──────────────────────────────────────────────────────────────────
 
@@ -159,20 +167,25 @@ function pushMax<T>(arr: T[], x: T, n: number) {
   if (arr.length > n) arr.shift()
 }
 
-/** Criterio de la app (SesionPage): en "Dominadas" el peso es ASISTENCIA. */
+/** El peso es ASISTENCIA solo si el nombre lo dice ("Dominadas asistidas"); ver utils/asistencia */
 export function esAsistenciaPorNombre(nombre: string): boolean {
-  return normalizarNombre(nombre).includes('dominadas')
+  return esEjercicioAsistido(nombre)
 }
 
 // ── Estado de la pasada ──────────────────────────────────────────────────────
 
-type Modo = 'carga' | 'corporal' | 'asistido'
+type Modo = 'carga' | 'corporal' | 'asistido' | 'lastre'
+/** Modos cuya referencia guarda pares (kg, reps): la carga efectiva depende del peso corporal */
+type ModoPares = 'asistido' | 'lastre'
+const conPares = (m: Modo): m is ModoPares => m === 'asistido' || m === 'lastre'
 interface Entrada { fecha: string; v: number }
 interface EntradaAsist { fecha: string; pares: [ayuda: number, reps: number][] }
 interface EstadoEj {
   carga: Entrada[]
   corporal: Entrada[]
   asistido: EntradaAsist[]
+  /** Lastre (Dominadas): pares (lastre, reps), con 0 kg = peso corporal */
+  lastre: EntradaAsist[]
   /**
    * Las 2 mayores ayudas máximas por sesión de TODA la historia. El peso
    * corporal estimado sale de la 2ª (una ayuda tiene que verse en 2 sesiones:
@@ -181,7 +194,7 @@ interface EstadoEj {
    */
   ayudaTop: number[]
   /** Series muy por encima de la referencia en la última sesión: si se repiten, son la nueva referencia */
-  cand: { carga?: Entrada; corporal?: Entrada; asistido?: EntradaAsist }
+  cand: { carga?: Entrada; corporal?: Entrada; asistido?: EntradaAsist; lastre?: EntradaAsist }
 }
 
 interface SerieEval {
@@ -213,6 +226,8 @@ interface Unidad {
 
 export interface OpcionesIntensidad {
   esAsistencia?: (nombre: string) => boolean
+  /** true si los kg son lastre sobre el peso corporal (por defecto: Dominadas sin asistencia) */
+  esLastre?: (nombre: string) => boolean
   /**
    * true si existe factor de equivalencia para ese ejercicio en ese gimnasio
    * (entonces el historial ya viene en kg de referencia y se compara con
@@ -221,7 +236,8 @@ export interface OpcionesIntensidad {
   tieneEquivalencia?: (nombre: string, gimnasio: GimnasioId) => boolean
   /**
    * Peso corporal registrado en esa fecha (el último registro ≤ fecha, nunca
-   * uno posterior: causalidad). Sin registros se estima con la ayuda máxima.
+   * uno posterior: causalidad). Sin registros: asistidos → se estima con la
+   * ayuda máxima; lastre → PESO_CORPORAL_DEFECTO.
    */
   pesoCorporal?: (fecha: string) => number | null
 }
@@ -252,7 +268,8 @@ const esDiaNormal = (dia: Sesion['dia']): dia is 1 | 2 | 3 => dia === 1 || dia =
 function fuerza(modo: Modo, e: Entrada | EntradaAsist, pc: number): number {
   if (modo === 'carga') return (e as Entrada).v
   if (modo === 'corporal') return 30 + (e as Entrada).v
-  const vs = (e as EntradaAsist).pares.map(([a, r]) => epley(pc - a, r)).filter((v) => v > 0)
+  const signo = modo === 'lastre' ? 1 : -1
+  const vs = (e as EntradaAsist).pares.map(([a, r]) => epley(pc + signo * a, r)).filter((v) => v > 0)
   return vs.length > 0 ? Math.max(...vs) : 0
 }
 
@@ -267,6 +284,7 @@ export function calcularIntensidadDias(
   opciones: OpcionesIntensidad = {},
 ): Map<string, IntensidadDia> {
   const esAsistencia = opciones.esAsistencia ?? esAsistenciaPorNombre
+  const esLastre = opciones.esLastre ?? esEjercicioLastre
   const tieneEquivalencia = opciones.tieneEquivalencia ?? (() => false)
   const pesoCorporal = opciones.pesoCorporal ?? (() => null)
 
@@ -284,7 +302,7 @@ export function calcularIntensidadDias(
   const estado = new Map<string, EstadoEj>()
   const estadoDe = (clave: string): EstadoEj => {
     let st = estado.get(clave)
-    if (!st) { st = { carga: [], corporal: [], asistido: [], ayudaTop: [], cand: {} }; estado.set(clave, st) }
+    if (!st) { st = { carga: [], corporal: [], asistido: [], lastre: [], ayudaTop: [], cand: {} }; estado.set(clave, st) }
     return st
   }
   const volDia: Record<string, number[]> = { 1: [], 2: [], 3: [] }
@@ -324,7 +342,13 @@ export function calcularIntensidadDias(
     const ayudaMaxHoy = new Map<string, number>()
     const bwReal = pesoCorporal(fecha)
     for (const e of ejs) {
-      if (!esAsistencia(e.nombre) || pcDia.has(e.clave)) continue
+      if (pcDia.has(e.clave)) continue
+      // Lastre: el peso registrado o el de por defecto (mismo para hoy y la referencia)
+      if (!esAsistencia(e.nombre) && esLastre(e.nombre)) {
+        pcDia.set(e.clave, bwReal !== null && Number.isFinite(bwReal) && bwReal > 0 ? bwReal : PESO_CORPORAL_DEFECTO)
+        continue
+      }
+      if (!esAsistencia(e.nombre)) continue
       const A = ventana(estado.get(e.clave)?.asistido).flatMap((x) => x.pares.map(([a]) => a)).filter((a) => a > 0)
       let maxHoy = 0
       for (const e2 of ejs) if (e2.clave === e.clave) for (const s of e2.series) {
@@ -348,6 +372,7 @@ export function calcularIntensidadDias(
       // Asistidos: también 0 kg (sin ayuda) es modo asistido, en continuidad
       // con la ayuda (a peso corporal puro las fórmulas son idénticas: pc se cancela)
       const asist = esAsistencia(e.nombre)
+      const lastre = !asist && esLastre(e.nombre)
       const pc = pcDia.get(e.clave) ?? 1
       e.series.forEach((s, idx) => {
         const fede = e.ayudaFede && idx === e.series.length - 1
@@ -360,7 +385,8 @@ export function calcularIntensidadDias(
           evals.push({ ie, modo: null, carga: null, kg: 0, reps: 0, R: null, rir: 0, w: 0, atipica: false, conRef: false, el })
           return
         }
-        const modo: Modo = asist ? 'asistido' : kg === 0 ? 'corporal' : 'carga'
+        // Lastre: también 0 kg (peso corporal) es modo lastre, en continuidad
+        const modo: Modo = asist ? 'asistido' : lastre ? 'lastre' : kg === 0 ? 'corporal' : 'carga'
         let ref: number | null = null
         let R: number | null = null
         let rir = 0
@@ -380,10 +406,10 @@ export function calcularIntensidadDias(
             carga = kg
             vals = win.map((x) => x.v)
           } else {
-            const win = ventana(st?.asistido)
+            const win = ventana(st?.[modo])
             nVentana = win.length
-            carga = pc - kg
-            vals = win.map((x) => fuerza('asistido', x, pc)).filter((v) => v > 0)
+            carga = modo === 'lastre' ? pc + kg : pc - kg
+            vals = win.map((x) => fuerza(modo, x, pc)).filter((v) => v > 0)
           }
           ref = refRobusta(vals)
           if (carga <= 0) atipica = true // ayuda ≥ peso corporal: errata
@@ -520,12 +546,12 @@ export function calcularIntensidadDias(
     for (const a of agg.values()) {
       const st = estadoDe(a.clave)
       const pc = pcDia.get(a.clave) ?? 1
-      const asist = a.modo === 'asistido'
+      const pares = conPares(a.modo)
       // Candidata a nueva referencia solo si las atípicas son al menos la mitad de
       // las series pesadas (≥ 90 % de la top): [900, 90, 90] es una errata, pero
       // [aprox., 180, 180] o [aprox., aprox., 180] tras 90 kg es una máquina nueva
       const hayCand = a.nAt > 0 && 2 * a.nAt >= a.pesadas
-      const hoyAt: Entrada | EntradaAsist | null = !hayCand ? null : asist
+      const hoyAt: Entrada | EntradaAsist | null = !hayCand ? null : pares
         ? { fecha, pares: a.paresAt }
         : { fecha, v: a.vAt }
       const cand = st.cand[a.modo]
@@ -537,15 +563,15 @@ export function calcularIntensidadDias(
         return f0 > 0 && f1 / f0 >= 1 / K.T_ERRATA && f1 / f0 <= K.T_ERRATA
       })()
       if (confirma) {
-        if (asist) st.asistido = [cand as EntradaAsist, { fecha, pares: [...a.pares, ...a.paresAt] }]
+        if (conPares(a.modo)) st[a.modo] = [cand as EntradaAsist, { fecha, pares: [...a.pares, ...a.paresAt] }]
         else st[a.modo as 'carga' | 'corporal'] = [cand as Entrada, { fecha, v: Math.max(a.v, a.vAt) }]
         delete st.cand[a.modo]
       } else {
         if (hoyAt) {
-          if (asist) st.cand.asistido = hoyAt as EntradaAsist
+          if (conPares(a.modo)) st.cand[a.modo] = hoyAt as EntradaAsist
           else st.cand[a.modo as 'carga' | 'corporal'] = hoyAt as Entrada
         } else delete st.cand[a.modo]
-        if (asist) { if (a.pares.length > 0) pushMax(st.asistido, { fecha, pares: a.pares }, K.N_REF) }
+        if (conPares(a.modo)) { if (a.pares.length > 0) pushMax(st[a.modo], { fecha, pares: a.pares }, K.N_REF) }
         else if (a.v > -Infinity) pushMax(st[a.modo as 'carga' | 'corporal'], { fecha, v: a.v }, K.N_REF)
       }
     }
