@@ -57,6 +57,7 @@ export const DEFAULT_EJERCICIOS: Ejercicio[] = seeds.map((s) => ({
  */
 export function esConfigPorDefecto(ejercicios: Ejercicio[]): boolean {
   if (ejercicios.length !== DEFAULT_EJERCICIOS.length) return false
+  if (ejercicios.some((e) => e.archivado)) return false // archivar ya es personalizar
   const clave = (e: Pick<Ejercicio, 'dia' | 'orden' | 'nombre'>) => `${e.dia}|${e.orden}|${e.nombre}`
   const actuales = ejercicios.map(clave).sort()
   const semilla  = DEFAULT_EJERCICIOS.map(clave).sort()

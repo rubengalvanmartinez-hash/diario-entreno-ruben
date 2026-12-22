@@ -16,6 +16,7 @@ import { analizarProgresion, evaluarDeload, type AnalisisEjercicio, type EstadoP
 import { useFitLogStore } from '../store/useFitLogStore'
 import { crearPesoCorporal } from '../utils/intensidad'
 import { pesoCorporalO } from '../utils/asistencia'
+import { nombresSoloArchivados } from '../utils/archivado'
 import { ICONO_GRUPO } from './gruposUI'
 
 const VISIBLES = 6
@@ -33,11 +34,15 @@ export default function ProgresionCard() {
   const [filtro, setFiltro] = useState<EstadoProgresion | null>(null)
 
   const registrosPeso = useFitLogStore(useShallow((s) => s.registrosPeso))
+  const ejercicios    = useFitLogStore(useShallow((s) => s.ejercicios))
   // Dominadas/asistidas: 1RM con el peso corporal ACTUAL (el mismo para todas las sesiones)
+  // Sin los archivados: ya no se hacen, no deben salir "estancados" ni pedir descarga
   const analisis = useMemo(() => {
     const hoy = new Date().toISOString().slice(0, 10)
+    const archivados = nombresSoloArchivados(ejercicios)
     return analizarProgresion(historial, hoy, pesoCorporalO(crearPesoCorporal(registrosPeso), hoy))
-  }, [historial, registrosPeso])
+      .filter((a) => !archivados.has(a.clave))
+  }, [historial, registrosPeso, ejercicios])
   const deload   = useMemo(() => evaluarDeload(analisis), [analisis])
 
   if (analisis.length === 0) return null

@@ -36,6 +36,11 @@ export interface Ejercicio {
    * En estos ejercicios bajar el volumen es progresar (menos ayuda = más fuerza).
    */
   esAsistencia?: boolean
+  /**
+   * true = archivado: no sale en la rutina ni en las sesiones, pero conserva su
+   * historial en Tendencias y se puede restaurar (ver utils/archivado.ts).
+   */
+  archivado?: boolean
 }
 
 // ---------------------------------------------------------------------------

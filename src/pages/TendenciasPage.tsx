@@ -15,6 +15,7 @@ import VolumenSemanalCard from '../components/VolumenSemanalCard'
 import ProgresionCard from '../components/ProgresionCard'
 import { crearPesoCorporal } from '../utils/intensidad'
 import { esEjercicioAsistido, pesoCorporalO, tipoPeso, ultimaAsistidaReclasificada, type TipoPeso } from '../utils/asistencia'
+import { ejerciciosActivos, ejerciciosArchivados, nombresSoloArchivados } from '../utils/archivado'
 import {
   procesarDatos, calcularResumen, calcularMejorSerie, recordEjercicio,
   type PuntoSesion, type ResumenEjercicio as Resumen,
@@ -27,17 +28,18 @@ const MESES_ES_CORTO = [
 
 // ── Opciones del selector ────────────────────────────────────────────────────
 
-/** Ejercicio elegible en Tendencias: los de la rutina y los extra con historial propio */
+/** Ejercicio elegible en Tendencias: los de la rutina, los archivados y los extra con historial propio */
 interface OpcionEjercicio {
   id:       string
   nombre:   string
-  /** "D1", "D2"… o "Extra" (fuera de rutina) */
+  /** "D1", "D2"…, "Archivado" o "Extra" (fuera de rutina) */
   etiqueta: string
   dia:      number
   orden:    number
 }
 
 const PREFIJO_EXTRA = 'extra:'
+const ETIQUETA_ARCHIVADO = 'Archivado'
 
 /** Peso corporal ACTUAL para Dominadas (lastre) y asistidas: el último registro o 75 kg */
 function usePesoCorporalActual(): { kg: number; registrado: boolean } {
@@ -50,16 +52,26 @@ function usePesoCorporalActual(): { kg: number; registrado: boolean } {
 }
 
 /**
- * Rutina + ejercicios asistidos del historial que no están en la rutina
+ * Rutina + archivados con historial (si el mismo ejercicio sigue activo en otro
+ * día, solo sale el activo: comparten historial) + ejercicios asistidos del historial que no están en la rutina
  * ("Dominadas asistidas": el histórico antiguo reclasificado y las de
  * "Ejercicio extra"). Así siguen teniendo su gráfica aunque no estén en ningún día.
  */
 function useOpcionesEjercicio(historial: Sesion[]): OpcionEjercicio[] {
   const ejercicios = useFitLogStore(useShallow((s) => s.ejercicios))
   return useMemo(() => {
-    const rutina: OpcionEjercicio[] = [...ejercicios]
+    const rutina: OpcionEjercicio[] = ejerciciosActivos(ejercicios)
       .sort((a, b) => a.dia - b.dia || a.orden - b.orden)
       .map((e) => ({ id: e.id, nombre: e.nombre, etiqueta: `D${e.dia}`, dia: e.dia, orden: e.orden }))
+    const porMostrar = nombresSoloArchivados(ejercicios)
+    const archivados: OpcionEjercicio[] = []
+    for (const e of ejerciciosArchivados(ejercicios)) {
+      const clave = nombreCanonico(e.nombre)
+      if (!porMostrar.has(clave)) continue
+      if (!historial.some((s) => s.ejercicios.some((x) => x.completado && matchesEjercicio(x, e.id, e.nombre)))) continue
+      porMostrar.delete(clave) // archivado en dos días: una sola vez
+      archivados.push({ id: e.id, nombre: e.nombre, etiqueta: ETIQUETA_ARCHIVADO, dia: e.dia, orden: e.orden })
+    }
     const extras = new Map<string, OpcionEjercicio>()
     for (const ses of historial) for (const e of ses.ejercicios) {
       const nombre = e.nombreSustituido ?? e.nombreSnapshot
@@ -68,7 +80,7 @@ function useOpcionesEjercicio(historial: Sesion[]): OpcionEjercicio[] {
       if (extras.has(clave) || ejercicios.some((c) => matchesEjercicio(e, c.id, c.nombre))) continue
       extras.set(clave, { id: PREFIJO_EXTRA + clave, nombre, etiqueta: 'Extra', dia: 99, orden: extras.size })
     }
-    return [...rutina, ...extras.values()]
+    return [...rutina, ...archivados, ...extras.values()]
   }, [ejercicios, historial])
 }
 
@@ -661,7 +673,7 @@ function ResumenGeneral() {
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">{ej.nombre}</p>
                 <p className="text-[11px] text-zinc-600">
-                  {ej.etiqueta === 'Extra' ? 'Fuera de rutina' : `Día ${ej.dia}`}
+                  {ej.etiqueta === 'Extra' ? 'Fuera de rutina' : ej.etiqueta === ETIQUETA_ARCHIVADO ? ETIQUETA_ARCHIVADO : `Día ${ej.dia}`}
                   {tipo === 'lastre' ? ' · lastre' : tipo === 'asistencia' ? ' · ayuda (menos = mejor)' : ''}
                   {' · '}{fechaCorta(mejorFecha)}
                 </p>
@@ -1027,7 +1039,7 @@ function SelectorGrupoMuscular({
   seleccionado: string | null
   onSeleccionar: (id: string) => void
 }) {
-  // Ejercicios por grupo, ordenados alfabéticamente
+  // Ejercicios por grupo, ordenados alfabéticamente (los archivados, al final)
   const porGrupo = useMemo(() => {
     const m = new Map<GrupoId, OpcionEjercicio[]>()
     for (const e of ejercicios) {
@@ -1035,7 +1047,9 @@ function SelectorGrupoMuscular({
       if (!m.has(g)) m.set(g, [])
       m.get(g)!.push(e)
     }
-    for (const lista of m.values()) lista.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
+    const archivado = (e: OpcionEjercicio) => Number(e.etiqueta === ETIQUETA_ARCHIVADO)
+    for (const lista of m.values())
+      lista.sort((a, b) => archivado(a) - archivado(b) || a.nombre.localeCompare(b.nombre, 'es'))
     return m
   }, [ejercicios])
 

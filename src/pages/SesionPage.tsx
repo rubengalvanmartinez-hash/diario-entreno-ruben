@@ -12,6 +12,7 @@ import { setEquivalenciaSync } from '../services/supabase'
 import { getUsuarioActivo, getIdActivo, type UsuarioActivo } from '../services/supabase'
 import { normalizarNombre, nombreCanonico, matchesEjercicio } from '../utils/normalizar'
 import { tipoPeso, kgMejor, pesoCorporalO } from '../utils/asistencia'
+import { ejerciciosActivos } from '../utils/archivado'
 import { crearPesoCorporal } from '../utils/intensidad'
 import { getPesoColor, calcularProgresos, pesoReferencia, objetivoAlcanzado, TOLERANCIA_FUERZA, type ProgresoEjercicio } from '../utils/progresoSesion'
 import { enqueueEjercicio, subscribeSyncStatus, type SyncStatus } from '../services/syncQueue'
@@ -191,7 +192,7 @@ export default function SesionPage() {
 
   const historialSesiones  = useHistorialRef()  // kg Entrena-T equivalentes
   const cambiarGimnasioSesionActiva = useFitLogStore((s) => s.cambiarGimnasioSesionActiva)
-  const todosLosEjercicios = useFitLogStore(useShallow((s) => s.ejercicios))
+  const todosLosEjercicios = useFitLogStore(useShallow((s) => ejerciciosActivos(s.ejercicios)))  // sin archivados
   const [showLista,           setShowLista]           = useState(false)
   const [showCompletado,      setShowCompletado]      = useState(false)
   const [sesionCapturada,     setSesionCapturada]     = useState<Sesion | null>(null)

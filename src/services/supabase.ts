@@ -16,6 +16,7 @@ import type {
 } from '../types/models'
 import { serieConDatos } from '../types/models'
 import { DEFAULT_EJERCICIOS, esConfigPorDefecto } from '../store/defaultData'
+import { ordenARemoto, ordenDesdeRemoto } from '../utils/archivado'
 import { useFitLogStore } from '../store/useFitLogStore'
 
 // ---------------------------------------------------------------------------
@@ -568,17 +569,31 @@ export async function obtenerEjerciciosUsuario(usuarioId: string): Promise<Ejerc
     id: r.id as string,
     nombre: r.nombre as string,
     dia: r.dia as DiaId,
-    orden: r.orden as number,
+    ...ordenDesdeRemoto(r.orden as number), // orden < 0 = archivado
     seriesPorDefecto: ((r.series_por_defecto ?? 3) as 3 | 4),
     notasFijas: (r.notas_fijas ?? '') as string,
   }))
 }
 
+let _colaEjercicios: Promise<void> = Promise.resolve()
+
 /**
  * Reemplaza todos los ejercicios del usuario en Supabase con el array actual.
- * Estrategia delete+insert para mantener simplicidad.
+ * Las llamadas van en fila: con dos cambios seguidos (archivar varios), los
+ * delete+insert se cruzaban, el segundo insert chocaba con los ids del primero
+ * y se quedaba guardada la versión antigua.
  */
-export async function sincronizarEjerciciosUsuario(
+export function sincronizarEjerciciosUsuario(
+  usuarioId: string,
+  ejercicios: Ejercicio[],
+): Promise<void> {
+  const turno = _colaEjercicios.then(() => reemplazarEjerciciosUsuario(usuarioId, ejercicios))
+  _colaEjercicios = turno.catch(() => {}) // un fallo no bloquea a los siguientes
+  return turno
+}
+
+/** Estrategia delete+insert para mantener simplicidad. */
+async function reemplazarEjerciciosUsuario(
   usuarioId: string,
   ejercicios: Ejercicio[],
 ): Promise<void> {
@@ -595,7 +610,7 @@ export async function sincronizarEjerciciosUsuario(
     usuario_id: usuarioId,
     nombre: e.nombre,
     dia: e.dia,
-    orden: e.orden,
+    orden: ordenARemoto(e),
     series_por_defecto: e.seriesPorDefecto,
     notas_fijas: e.notasFijas || '',
   }))

@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.8.2'
+export const APP_VERSION = '2.9.0'
 
 export type TipoCambio = 'mayor' | 'media' | 'menor'
 
@@ -10,6 +10,20 @@ export interface EntradaChangelog {
 }
 
 export const CHANGELOG: EntradaChangelog[] = [
+  {
+    version: '2.9.0',
+    fecha: '22/12/2026',
+    tipo: 'media',
+    cambios: [
+      'NUEVO: ARCHIVAR ejercicios de la rutina. Ajustes → Ejercicios por día → "Archivar": deja de salir en la rutina, en el entrenamiento parcial y en "Añadir ejercicio a esta sesión", pero no se borra nada (nombre, notas, imagen e historial). Se puede deshacer al momento',
+      'Ajustes → "Archivados" (debajo del Día 3): cuántos entrenos tiene cada uno y el último, "Restaurar" para devolverlo a su día (a su sitio, o al final si has reordenado) y eliminar del todo con doble toque',
+      'Tendencias: los archivados conservan su gráfica y su Personal Record, marcados "Archivado" y al final de su grupo. En la tarjeta Progresión no salen: un ejercicio que ya no haces no debe aparecer "estancado" ni pedir una descarga',
+      'El archivado se guarda en Supabase sin tocar la base de datos, así que se mantiene al volver a iniciar sesión o en otro móvil',
+      'BUG: al cambiar varios ejercicios seguidos en Ajustes, los guardados en Supabase podían cruzarse y quedarse la versión antigua. Ahora van en fila',
+      'BUG: si un admin cambiaba un ejercicio en Ajustes mientras veía el perfil de otro usuario, se guardaba con el id del admin y se borraba la rutina del admin en Supabase. Ahora se guarda en el perfil que se está viendo',
+      '17 tests nuevos (311 en total)',
+    ],
+  },
   {
     version: '2.8.2',
     fecha: '21/12/2026',

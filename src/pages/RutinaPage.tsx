@@ -6,6 +6,7 @@ import { useFitLogStore, selectEjerciciosPorDia } from '../store/useFitLogStore'
 import type { DiaId, Ejercicio } from '../types/models'
 import { cerrarSesionPrevia } from '../services/cierreSesion'
 import { NOMBRE_DOMINADAS_ASISTIDAS } from '../utils/asistencia'
+import { ejerciciosDelDia } from '../utils/archivado'
 
 const DIAS: { id: DiaId; label: string }[] = [
   { id: 1, label: 'Día 1' },
@@ -221,9 +222,7 @@ function ParcialModal({ onClose, onStart }: { onClose: () => void; onStart: () =
   const grupos = ([1, 2, 3] as DiaId[]).map((dia) => ({
     dia,
     label: `Día ${dia}`,
-    ejercicios: ejercicios
-      .filter((e) => e.dia === dia)
-      .sort((a, b) => a.orden - b.orden),
+    ejercicios: ejerciciosDelDia(ejercicios, dia),
   }))
 
   return (

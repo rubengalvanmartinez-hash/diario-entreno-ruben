@@ -13,6 +13,7 @@ import { ColaSync, type OpCola, type OpEjercicio, type OpSesion, type OpCompleta
 import { tipoPeso, cargaEfectiva, kgMejor, pesoCorporalO, PESO_CORPORAL_DEFECTO, FECHA_CAMBIO_DOMINADAS, reclasificarDominadasAsistidas, ultimaAsistidaReclasificada } from './src/utils/asistencia'
 import { getPesoColor, pesoReferencia, fuerzaDe, calcularProgresos, objetivoAlcanzado } from './src/utils/progresoSesion'
 import { procesarDatos, calcularResumen, calcularMejorSerie, recordEjercicio } from './src/utils/tendenciasEjercicio'
+import { archivar, restaurar, ejerciciosActivos, ejerciciosArchivados, ejerciciosDelDia, nombresSoloArchivados, ordenARemoto, ordenDesdeRemoto } from './src/utils/archivado'
 
 let fallos = 0
 function check(desc: string, cond: boolean) {
@@ -817,6 +818,43 @@ const ejDe = (id: string) => ejS(id, true, [serieOk(1)])
   check('cola: op antigua subida', t.ejecutadas.includes('ejercicio:S-a') && t.cola.ops().length === 0)
 }
 console.warn = warnOriginal
+
+// ── Archivar ejercicios de la rutina (v2.9.0) ────────────────────────────────
+{
+  const base = DEFAULT_EJERCICIOS
+  const dia = (l: typeof base, d: 1 | 2 | 3) => ejerciciosDelDia(l, d).map((e) => e.nombre).join(',')
+  const idRemo = 'default-d1-2'
+  const con = archivar(base, idRemo)
+  const copia = JSON.stringify(base)
+
+  check('archivar: sale de su día y el resto conserva el orden', dia(con, 1) === 'Jalón al pecho,Peso muerto,Bíceps,Oblicuos,Polea Bíceps')
+  check('archivar: no se elimina de la configuración', con.length === base.length && ejerciciosActivos(con).length === base.length - 1)
+  check('archivar: conserva id, nombre, día y notas', JSON.stringify(ejerciciosArchivados(con)) === JSON.stringify([{ ...base[2], archivado: true }]))
+  check('archivar: no toca los otros días', dia(con, 2) === dia(base, 2) && dia(con, 3) === dia(base, 3))
+  check('archivar/restaurar no mutan la lista original', restaurar(con, idRemo).length > 0 && JSON.stringify(base) === copia)
+
+  check('restaurar sin cambios: vuelve al mismo sitio (deshacer exacto)', JSON.stringify(restaurar(con, idRemo)) === copia)
+  const reordenado = con.map((e) => (e.dia !== 1 || e.archivado ? e : { ...e, orden: ['Peso muerto', 'Jalón al pecho', 'Bíceps', 'Oblicuos', 'Polea Bíceps'].indexOf(e.nombre) }))
+  const vuelto = restaurar(reordenado, idRemo)
+  check('restaurar con su sitio ocupado: va al final del día', dia(vuelto, 1) === 'Peso muerto,Jalón al pecho,Bíceps,Oblicuos,Polea Bíceps,Remo')
+  check('restaurar: sin órdenes repetidos en el día', new Set(ejerciciosDelDia(vuelto, 1).map((e) => e.orden)).size === 6)
+  check('restaurar un id activo o inexistente no cambia nada', restaurar(base, idRemo) === base && restaurar(base, 'nada') === base)
+  const todoDia3 = base.filter((e) => e.dia === 3).reduce((l, e) => archivar(l, e.id), base)
+  check('archivar un día entero: día vacío, y se puede restaurar', dia(todoDia3, 3) === '' && dia(restaurar(todoDia3, 'default-d3-0'), 3) === 'Dominadas')
+
+  check('solo archivados: el nombre archivado', nombresSoloArchivados(con).has('remo') && nombresSoloArchivados(con).size === 1)
+  const gemelo = archivar([...base, { ...base[2], id: 'otro-remo', dia: 2 as const, orden: 9 }], idRemo)
+  check('solo archivados: si sigue activo en otro día, no cuenta', nombresSoloArchivados(gemelo).size === 0)
+  const alias = archivar([...base, { ...base[12], id: 'hip-viejo', nombre: 'Hip thrust', orden: 9 }], 'hip-viejo')
+  check('solo archivados: casa por nombre canónico (alias)', nombresSoloArchivados(alias).size === 0)
+
+  const idaVuelta = (l: typeof base) => l.map((e) => { const { archivado: _a, orden: _o, ...r } = e; return { ...r, ...ordenDesdeRemoto(ordenARemoto(e)) } })
+  const norm = (l: typeof base) => JSON.stringify(l.map((e) => [e.id, e.nombre, e.dia, e.orden, e.archivado ?? false]))
+  check('Supabase: ida y vuelta conserva archivados y orden', norm(idaVuelta(con)) === norm(con) && norm(idaVuelta(todoDia3)) === norm(todoDia3))
+  check('Supabase: el primero del día (orden 0) también se distingue', ordenARemoto({ orden: 0, archivado: true }) === -1 && ordenDesdeRemoto(-1).archivado === true && ordenDesdeRemoto(-1).orden === 0)
+  check('Supabase: los activos se guardan igual que antes', base.every((e) => ordenARemoto(e) === e.orden) && !('archivado' in ordenDesdeRemoto(0)))
+  check('config con un archivado ya no es la de por defecto (se respalda)', esConfigPorDefecto(base) && !esConfigPorDefecto(con))
+}
 
 console.log(fallos === 0 ? '\nTODOS LOS TESTS PASAN' : `\n${fallos} TESTS FALLAN`)
 process.exit(fallos === 0 ? 0 : 1)
